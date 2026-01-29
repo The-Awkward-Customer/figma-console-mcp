@@ -521,6 +521,7 @@ The **Figma Desktop Bridge** plugin enables powerful capabilities:
 ## 🚀 Advanced Topics
 
 - **[Setup Guide](docs/SETUP.md)** - Complete setup guide for all MCP clients
+- **[Local Setup Guide](docs/LOCAL_SETUP_GUIDE.md)** - Quick local testing and development setup
 - **[Self-Hosting](docs/SELF_HOSTING.md)** - Deploy your own instance on Cloudflare
 - **[Architecture](docs/ARCHITECTURE.md)** - How it works under the hood
 - **[OAuth Setup](docs/OAUTH_SETUP.md)** - Configure OAuth for self-hosted deployments
@@ -583,7 +584,9 @@ npm run dev
 npm run build
 ```
 
-**📖 [Development Guide](docs/ARCHITECTURE.md)**
+**Note:** This is an ES module project. Use ES module imports (`import`), not CommonJS (`require`).
+
+**📖 [Development Guide](docs/ARCHITECTURE.md)** | **[Local Setup Guide](docs/LOCAL_SETUP_GUIDE.md)**
 
 ---
 

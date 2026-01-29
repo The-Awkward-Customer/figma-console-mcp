@@ -4,7 +4,7 @@
 
 import { readFileSync, existsSync } from 'fs';
 import { homedir } from 'os';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import type { ServerConfig } from './types/index.js';
 
 /**
@@ -65,7 +65,6 @@ const DEFAULT_CONFIG: ServerConfig = {
  * Prevents path traversal attacks
  */
 function isPathSafe(configPath: string): boolean {
-  const { resolve } = require('path');
   const resolved = resolve(configPath);
   const allowedDirs = [
     process.cwd(),

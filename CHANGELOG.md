@@ -5,6 +5,11 @@ All notable changes to Figma Console MCP will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- ES module compatibility issue in `config.ts` - replaced `require('path')` with ES module import for `resolve` function
+
 ## [1.3.0] - 2025-01-23
 
 ### Added
