@@ -431,10 +431,10 @@ export class FigmaDesktopConnector {
           }
 
           // Get the node by ID
-          const node = figma.getNodeById('${nodeId}');
-          
+          const node = figma.getNodeById(${JSON.stringify(nodeId)});
+
           if (!node) {
-            throw new Error('Node not found with ID: ${nodeId}');
+            throw new Error('Node not found with ID: ' + ${JSON.stringify(nodeId)});
           }
 
           // Check if it's a component-like node

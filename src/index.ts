@@ -850,6 +850,20 @@ export class FigmaConsoleMCPv3 extends McpAgent {
 }
 
 /**
+ * Helper function to escape HTML special characters for XSS protection
+ */
+function escapeHtml(text: string): string {
+	const map: Record<string, string> = {
+		'&': '&amp;',
+		'<': '&lt;',
+		'>': '&gt;',
+		'"': '&quot;',
+		"'": '&#039;'
+	};
+	return text.replace(/[&<>"']/g, c => map[c]);
+}
+
+/**
  * Cloudflare Workers fetch handler
  * Routes requests to appropriate MCP endpoints
  */
@@ -876,6 +890,16 @@ export default {
 
 		// OAuth authorization initiation
 		if (url.pathname === "/oauth/authorize") {
+			// Validate origin to prevent open redirect attacks
+			const ALLOWED_ORIGINS = [
+				'https://figma-console-mcp.southleft.com',
+				'https://localhost:8787' // for development
+			];
+
+			if (!ALLOWED_ORIGINS.includes(url.origin)) {
+				return new Response('Invalid origin', { status: 403 });
+			}
+
 			const sessionId = url.searchParams.get("session_id");
 
 			if (!sessionId) {
@@ -925,16 +949,23 @@ export default {
 
 			// Handle OAuth errors
 			if (error) {
+				const safeError = escapeHtml(error);
+				const safeDescription = escapeHtml(url.searchParams.get("error_description") || "Unknown error");
 				return new Response(
 					`<html><body>
 						<h1>Authentication Failed</h1>
-						<p>Error: ${error}</p>
-						<p>Description: ${url.searchParams.get("error_description") || "Unknown error"}</p>
+						<p>Error: ${safeError}</p>
+						<p>Description: ${safeDescription}</p>
 						<p>You can close this window and try again.</p>
 					</body></html>`,
 					{
 						status: 400,
-						headers: { "Content-Type": "text/html" }
+						headers: {
+							"Content-Type": "text/html; charset=utf-8",
+							"X-Content-Type-Options": "nosniff",
+							"X-Frame-Options": "DENY",
+							"Referrer-Policy": "strict-origin-when-cross-origin"
+						}
 					}
 				);
 			}
@@ -955,7 +986,12 @@ export default {
 					</body></html>`,
 					{
 						status: 400,
-						headers: { "Content-Type": "text/html" }
+						headers: {
+							"Content-Type": "text/html; charset=utf-8",
+							"X-Content-Type-Options": "nosniff",
+							"X-Frame-Options": "DENY",
+							"Referrer-Policy": "strict-origin-when-cross-origin"
+						}
 					}
 				);
 			}
@@ -1118,21 +1154,30 @@ export default {
 </html>`,
 					{
 						headers: {
-							"Content-Type": "text/html; charset=utf-8"
+							"Content-Type": "text/html; charset=utf-8",
+							"X-Content-Type-Options": "nosniff",
+							"X-Frame-Options": "DENY",
+							"Referrer-Policy": "strict-origin-when-cross-origin"
 						}
 					}
 				);
 			} catch (error) {
 				logger.error({ error, sessionId }, "OAuth callback failed");
+				const safeErrorMessage = escapeHtml(error instanceof Error ? error.message : String(error));
 				return new Response(
 					`<html><body>
 						<h1>Authentication Error</h1>
-						<p>Failed to complete authentication: ${error instanceof Error ? error.message : String(error)}</p>
+						<p>Failed to complete authentication: ${safeErrorMessage}</p>
 						<p>Please try again or contact support.</p>
 					</body></html>`,
 					{
 						status: 500,
-						headers: { "Content-Type": "text/html" }
+						headers: {
+							"Content-Type": "text/html; charset=utf-8",
+							"X-Content-Type-Options": "nosniff",
+							"X-Frame-Options": "DENY",
+							"Referrer-Policy": "strict-origin-when-cross-origin"
+						}
 					}
 				);
 			}

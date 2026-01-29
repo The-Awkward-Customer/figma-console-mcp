@@ -61,6 +61,21 @@ const DEFAULT_CONFIG: ServerConfig = {
 };
 
 /**
+ * Validate that a config path is within allowed directories
+ * Prevents path traversal attacks
+ */
+function isPathSafe(configPath: string): boolean {
+  const { resolve } = require('path');
+  const resolved = resolve(configPath);
+  const allowedDirs = [
+    process.cwd(),
+    homedir(),
+    join(homedir(), '.config')
+  ];
+  return allowedDirs.some(dir => resolved.startsWith(resolve(dir)));
+}
+
+/**
  * Possible config file locations (checked in order)
  */
 const CONFIG_PATHS = [
@@ -72,7 +87,7 @@ const CONFIG_PATHS = [
   // User home config
   join(homedir(), '.config', 'figma-console-mcp', 'config.json'),
   join(homedir(), '.figma-console-mcp.json'),
-].filter((path): path is string => path !== undefined);
+].filter((path): path is string => path !== undefined && isPathSafe(path));
 
 /**
  * Load configuration from file or use defaults

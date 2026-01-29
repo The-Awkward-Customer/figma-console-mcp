@@ -93,6 +93,11 @@ function serializeCollection(c) {
 
 // Helper to convert hex color to Figma RGB (0-1 range)
 function hexToFigmaRGB(hex) {
+  // Input validation - max 9 chars (#RRGGBBAA)
+  if (typeof hex !== 'string' || hex.length > 9) {
+    throw new Error('Invalid hex color: input must be a string of max 9 characters');
+  }
+
   // Remove # if present
   hex = hex.replace(/^#/, '');
 
