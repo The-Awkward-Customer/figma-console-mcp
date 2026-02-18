@@ -7,6 +7,8 @@
 
 > **Your design system as an API.** Model Context Protocol server that bridges design and development—giving AI assistants complete access to Figma for **extraction**, **creation**, and **debugging**.
 
+> **🆕 v1.10.0 — Multi-Instance Support:** Run Figma Console MCP in multiple Claude Desktop tabs, CLI terminals, or projects simultaneously. No more port conflicts. [See what's new →](#-multi-instance-support-v1100)
+
 ## What is this?
 
 Figma Console MCP connects AI assistants (like Claude) to Figma, enabling:
@@ -23,62 +25,200 @@ Figma Console MCP connects AI assistants (like Claude) to Figma, enabling:
 
 ## ⚡ Quick Start
 
-### Choose Your Installation Method
+### Choose Your Setup
 
-This MCP server offers **three installation methods** with different tradeoffs:
+**First, decide what you want to do:**
 
-| Method | Setup | Auth | Best For |
-|--------|-------|------|----------|
-| **[Remote SSE](#for-most-users-remote-mode-zero-setup)** | ⭐ Paste URL (2 min) | OAuth (automatic) | Most users - design system extraction |
-| **[NPX](#npx-alternative-package-distribution)** | npm package (10 min) | PAT (manual) | Local execution without source code |
-| **[Local Git](#for-plugin-developers-local-mode)** | git clone (15 min) | PAT (manual) | Developers - modify source code |
+| I want to... | Setup Method | Time |
+|--------------|--------------|------|
+| **Create and modify designs with AI** | [NPX Setup](#-npx-setup-recommended) (Recommended) | ~10 min |
+| **Contribute to the project** | [Local Git Setup](#for-contributors-local-git-mode) | ~15 min |
+| **Just explore my design data** (read-only) | [Remote SSE](#-remote-sse-read-only-exploration) | ~2 min |
 
-**Key Insight:** Only Remote SSE offers true zero-setup via OAuth. Both NPX and Local Git require manual `FIGMA_ACCESS_TOKEN` setup.
+### ⚠️ Important: Capability Differences
 
-Choose the setup that fits your needs:
+| Capability | NPX / Local Git | Remote SSE |
+|------------|-----------------|------------|
+| Read design data | ✅ | ✅ |
+| **Create components & frames** | ✅ | ❌ |
+| **Edit existing designs** | ✅ | ❌ |
+| **Manage design tokens/variables** | ✅ | ❌ |
+| Desktop Bridge plugin | ✅ | ❌ |
+| **Total tools available** | **56+** | **16** |
 
-### For Most Users: Remote Mode (Zero Setup)
+> **Bottom line:** Remote SSE is **read-only** with ~34% of the tools. If you want AI to actually design in Figma, use NPX Setup.
 
-Perfect for design system extraction and basic debugging. No installation required!
+---
 
-#### Claude Desktop (Recommended)
+### 🚀 NPX Setup (Recommended)
 
-**Latest Method - No Config Files!**
+**Best for:** Designers who want full AI-assisted design capabilities.
+
+**What you get:** All 56+ tools including design creation, variable management, and component instantiation.
+
+#### Prerequisites
+
+- [ ] **Node.js 18+** — Check with `node --version` ([Download](https://nodejs.org))
+- [ ] **Figma Desktop** installed (not just the web app)
+- [ ] **An MCP client** (Claude Code, Cursor, Windsurf, Claude Desktop, etc.)
+
+#### Step 1: Get Your Figma Token
+
+1. Go to [figma.com/developers/api#access-tokens](https://www.figma.com/developers/api#access-tokens)
+2. Click **"Get personal access token"**
+3. Enter description: `Figma Console MCP`
+4. **Copy the token** — you won't see it again! (starts with `figd_`)
+
+#### Step 2: Configure Your MCP Client
+
+**Claude Code (CLI):**
+```bash
+claude mcp add figma-console -s user -e FIGMA_ACCESS_TOKEN=figd_YOUR_TOKEN_HERE -e ENABLE_MCP_APPS=true -- npx -y figma-console-mcp@latest
+```
+
+**Cursor / Windsurf / Claude Desktop:**
+
+Add to your MCP config file (see [Where to find your config file](#-where-to-find-your-config-file) below):
+
+```json
+{
+  "mcpServers": {
+    "figma-console": {
+      "command": "npx",
+      "args": ["-y", "figma-console-mcp@latest"],
+      "env": {
+        "FIGMA_ACCESS_TOKEN": "figd_YOUR_TOKEN_HERE",
+        "ENABLE_MCP_APPS": "true"
+      }
+    }
+  }
+}
+```
+
+#### 📂 Where to Find Your Config File
+
+If you're not sure where to put the JSON configuration above, here's where each app stores its MCP config:
+
+| App | macOS | Windows |
+|-----|-------|---------|
+| **Claude Desktop** | `~/Library/Application Support/Claude/claude_desktop_config.json` | `%APPDATA%\Claude\claude_desktop_config.json` |
+| **Claude Code (CLI)** | `~/.claude.json` | `%USERPROFILE%\.claude.json` |
+| **Cursor** | `~/.cursor/mcp.json` | `%USERPROFILE%\.cursor\mcp.json` |
+| **Windsurf** | `~/.codeium/windsurf/mcp_config.json` | `%USERPROFILE%\.codeium\windsurf\mcp_config.json` |
+
+> **Tip for designers:** The `~` symbol means your **home folder**. On macOS, that's `/Users/YourName/`. On Windows, it's `C:\Users\YourName\`. You can open these files in any text editor — even TextEdit or Notepad.
+>
+> **Can't find the file?** If it doesn't exist yet, create it. The app will pick it up on its next restart. Make sure the entire file is valid JSON (watch for missing commas or brackets).
+>
+> **Claude Code users:** You can skip manual editing entirely. Just run the `claude mcp add` command above and it handles everything for you.
+
+#### Step 3: Connect to Figma Desktop
+
+**Option A — Desktop Bridge Plugin (Recommended):**
+1. Open Figma Desktop normally (no special flags needed)
+2. Go to **Plugins → Development → Import plugin from manifest...**
+3. Select `figma-desktop-bridge/manifest.json` from the figma-console-mcp directory
+4. Run the plugin in your Figma file — it auto-connects via WebSocket
+
+> One-time setup. No need to restart Figma with special flags.
+
+**Option B — CDP Debug Mode (Alternative):**
+
+Quit Figma completely, then restart with:
+- **macOS:** `open -a "Figma" --args --remote-debugging-port=9222`
+- **Windows:** `cmd /c "%LOCALAPPDATA%\Figma\Figma.exe" --remote-debugging-port=9222`
+
+Verify at [http://localhost:9222](http://localhost:9222) — you should see inspectable Figma pages.
+
+#### Step 4: Restart Your MCP Client
+
+Restart your MCP client to load the new configuration.
+
+#### Step 5: Test It!
+
+```
+Check Figma status
+```
+→ Should show connection status with active transport (WebSocket or CDP)
+
+```
+Create a simple frame with a blue background
+```
+→ Should create a frame in Figma (confirms write access!)
+
+**📖 [Complete Setup Guide](docs/setup.md)**
+
+---
+
+### For Contributors: Local Git Mode
+
+**Best for:** Developers who want to modify source code or contribute to the project.
+
+**What you get:** Same 56+ tools as NPX, plus full source code access.
+
+#### Quick Setup
+
+```bash
+# Clone and build
+git clone https://github.com/southleft/figma-console-mcp.git
+cd figma-console-mcp
+npm install
+npm run build:local
+```
+
+#### Configure Your MCP Client
+
+Add to your config file (see [Where to find your config file](#-where-to-find-your-config-file)):
+
+```json
+{
+  "mcpServers": {
+    "figma-console": {
+      "command": "node",
+      "args": ["/absolute/path/to/figma-console-mcp/dist/local.js"],
+      "env": {
+        "FIGMA_ACCESS_TOKEN": "figd_YOUR_TOKEN_HERE",
+        "ENABLE_MCP_APPS": "true"
+      }
+    }
+  }
+}
+```
+
+Then follow [NPX Steps 3-5](#step-3-connect-to-figma-desktop) above.
+
+**📖 [Complete Setup Guide](docs/setup.md)**
+
+---
+
+### 📡 Remote SSE (Read-Only Exploration)
+
+**Best for:** Quickly evaluating the tool or read-only design data extraction.
+
+**What you get:** 21 read-only tools — view data, take screenshots, read logs, design-code parity. **Cannot create or modify designs.**
+
+#### Claude Desktop (UI Method)
 
 1. Open Claude Desktop → **Settings** → **Connectors**
 2. Click **"Add Custom Connector"**
 3. Enter:
-   - **Name:** `Figma Console`
+   - **Name:** `Figma Console (Read-Only)`
    - **URL:** `https://figma-console-mcp.southleft.com/sse`
-4. Click **"Add"**
-5. Done! ✅
+4. Click **"Add"** — Done! ✅
 
-**What you get:**
-- ✅ Figma tools available immediately
-- ✅ OAuth authentication (automatic when you first use API tools)
-- ✅ Design system extraction (variables*, components, styles)
-- ✅ Console debugging and screenshots
-- ❌ Desktop Bridge plugin NOT available (use Local Mode for that)
-
-*Variables API requires Figma Enterprise plan OR use Local Mode + Desktop Bridge plugin
-
----
+OAuth authentication happens automatically when you first use design system tools.
 
 #### Claude Code
 
-One-line install:
+> **⚠️ Known Issue:** Claude Code's native `--transport sse` has a [bug](https://github.com/anthropics/claude-code/issues/2466). Use `mcp-remote` instead:
 
 ```bash
-claude mcp add --transport sse figma-console https://figma-console-mcp.southleft.com/sse
+claude mcp add figma-console -s user -- npx -y mcp-remote@latest https://figma-console-mcp.southleft.com/sse
 ```
 
-Verify: `/mcp` should show "figma-console: connected"
+**💡 Tip:** For full capabilities, use [NPX Setup](#-npx-setup-recommended) instead of Remote SSE.
 
----
-
-#### Cursor
-
-Add to `.cursor/mcp.json`:
+#### Other Clients (Cursor, Windsurf, etc.)
 
 ```json
 {
@@ -91,189 +231,34 @@ Add to `.cursor/mcp.json`:
 }
 ```
 
-Restart Cursor after saving.
+#### Upgrading to Full Capabilities
 
----
+Ready for design creation? Follow the [NPX Setup](#-npx-setup-recommended) guide above.
 
-<details>
-<summary><b>Other MCP Clients (Windsurf, Zed, etc.)</b></summary>
-
-Consult your client's MCP documentation for the config file location, then add:
-
-```json
-{
-  "mcpServers": {
-    "figma-console": {
-      "command": "npx",
-      "args": ["-y", "mcp-remote", "https://figma-console-mcp.southleft.com/sse"]
-    }
-  }
-}
-```
-
-</details>
-
----
-
-### NPX: Alternative Package Distribution
-
-**Use NPX if you:**
-- ✅ Want local execution without cloning source code
-- ✅ Need Desktop Bridge plugin features
-- ✅ Prefer npm package distribution over git
-- ⚠️ Are comfortable with manual `FIGMA_ACCESS_TOKEN` setup
-
-**Setup time:** 10 minutes
-
-**Note:** NPX has **identical authentication requirements** to Local Git mode. For true zero-setup, use [Remote Mode](#for-most-users-remote-mode-zero-setup) instead.
-
-#### Configuration
-
-Add to your MCP config (e.g., `.claude.json` or `claude_desktop_config.json`):
-
-```json
-{
-  "mcpServers": {
-    "figma-console": {
-      "type": "stdio",
-      "command": "npx",
-      "args": ["-y", "figma-console-mcp@latest"],
-      "env": {
-        "FIGMA_ACCESS_TOKEN": "your_figma_access_token_here"
-      }
-    }
-  }
-}
-```
-
-#### Prerequisites
-
-- Get **Figma Personal Access Token**: https://www.figma.com/developers/api#access-tokens
-- Restart Figma Desktop with `--remote-debugging-port=9222`
-  - **macOS:** `open -a "Figma" --args --remote-debugging-port=9222`
-  - **Windows:** `cmd /c "%LOCALAPPDATA%\Figma\Figma.exe" --remote-debugging-port=9222`
-
-**📖 [Complete NPX Setup Guide](docs/NPX-INSTALLATION.md)**
-
----
-
-### For Plugin Developers: Local Mode
-
-**Use Local Mode if you:**
-- ✅ Are developing Figma plugins (need zero-latency console debugging)
-- ✅ Need variables WITHOUT Enterprise plan (via Desktop Bridge plugin)
-- ✅ Need reliable component descriptions (Figma API has bugs, plugin bypasses them)
-- ✅ Want direct access to Figma Desktop state
-
-**⚠️ Important:** The **Desktop Bridge plugin ONLY works in Local Mode**. Remote mode cannot access it because the plugin requires direct connection to Figma Desktop via `localhost:9222`.
-
-**Setup time:** 10-15 minutes
-
-#### Prerequisites
-- Node.js 18+ installed
-- Figma Desktop installed
-- Git installed
-- Terminal/command line access
-
-#### Step 1: Install the MCP Server
-
-```bash
-# Clone the repository
-git clone https://github.com/southleft/figma-console-mcp.git
-cd figma-console-mcp
-
-# Install dependencies
-npm install
-
-# Build for local mode
-npm run build:local
-```
-
-#### Step 2: Get Figma Personal Access Token
-
-1. Visit https://www.figma.com/developers/api#access-tokens
-2. Click "Get personal access token"
-3. Enter description: "Figma Console MCP Local"
-4. Click "Generate token"
-5. **Copy the token** (you won't see it again!)
-
-#### Step 3: Configure Claude Desktop
-
-**macOS:** Edit `~/Library/Application Support/Claude/claude_desktop_config.json`
-**Windows:** Edit `%APPDATA%\Claude\claude_desktop_config.json`
-
-Add this configuration:
-
-```json
-{
-  "mcpServers": {
-    "figma-console-local": {
-      "command": "node",
-      "args": ["/absolute/path/to/figma-console-mcp/dist/local.js"],
-      "env": {
-        "FIGMA_ACCESS_TOKEN": "figd_YOUR_TOKEN_HERE"
-      }
-    }
-  }
-}
-```
-
-**Important:**
-- Replace `/absolute/path/to/figma-console-mcp` with the actual absolute path where you cloned the repo
-- Replace `figd_YOUR_TOKEN_HERE` with your actual Figma token from Step 2
-- Use forward slashes `/` even on Windows
-
-#### Step 4: Launch Figma Desktop with Remote Debugging
-
-**⚠️ CRITICAL:** Quit Figma completely first, then restart it with the debug flag:
-
-**macOS:**
-```bash
-open -a "Figma" --args --remote-debugging-port=9222
-```
-
-**Windows (CMD or PowerShell):**
-```
-cmd /c "%LOCALAPPDATA%\Figma\Figma.exe" --remote-debugging-port=9222
-```
-
-#### Step 5: Restart Claude Desktop
-
-Quit Claude Desktop completely and relaunch it. The MCP server will connect automatically.
-
-#### Step 6: Verify Setup
-
-1. **Check debug port is working:**
-   - Open Chrome browser
-   - Visit: http://localhost:9222
-   - You should see inspectable Figma pages
-
-2. **Test in Claude Desktop:**
-   - Look for 🔌 icon showing "figma-console-local: connected"
-   - Ask Claude: "Check Figma status"
-   - Should show: "✅ Figma Desktop connected"
-
-**📖 For more details:** See [Complete Setup Guide](docs/SETUP.md)
+**📖 [Complete Setup Guide](docs/setup.md)**
 
 ---
 
 ## 📊 Installation Method Comparison
 
-| Feature | Remote SSE | NPX | Local Git |
-|---------|------------|-----|-----------|
-| **Setup** | 2 minutes | 10 minutes | 15 minutes |
-| **Prerequisites** | None | PAT + Figma restart | PAT + Figma restart + git |
-| **Authentication** | OAuth (automatic) | PAT (manual) | PAT (manual) |
-| **Console logs** | ✅ | ✅ (zero latency) | ✅ (zero latency) |
-| **API access** | ✅ | ✅ | ✅ |
-| **Desktop Bridge plugin** | ❌ | ✅ | ✅ |
-| **AI-Assisted Design Creation** | ❌ | ✅ (via plugin) | ✅ (via plugin) |
-| **Variables (no Enterprise)** | ❌ | ✅ (via plugin) | ✅ (via plugin) |
-| **Reliable descriptions** | ⚠️ (API bugs) | ✅ (via plugin) | ✅ (via plugin) |
-| **Source code access** | ❌ | ❌ | ✅ |
-| **Distribution** | URL | npm package | git clone |
+| Feature | NPX (Recommended) | Local Git | Remote SSE |
+|---------|-------------------|-----------|------------|
+| **Setup time** | ~10 minutes | ~15 minutes | ~2 minutes |
+| **Total tools** | **56+** | **56+** | **21** (read-only) |
+| **Design creation** | ✅ | ✅ | ❌ |
+| **Variable management** | ✅ | ✅ | ❌ |
+| **Component instantiation** | ✅ | ✅ | ❌ |
+| **Desktop Bridge plugin** | ✅ | ✅ | ❌ |
+| **Variables (no Enterprise)** | ✅ | ✅ | ❌ |
+| **Console logs** | ✅ (zero latency) | ✅ (zero latency) | ✅ |
+| **Read design data** | ✅ | ✅ | ✅ |
+| **Authentication** | PAT (manual) | PAT (manual) | OAuth (automatic) |
+| **Automatic updates** | ✅ (`@latest`) | Manual (`git pull`) | ✅ |
+| **Source code access** | ❌ | ✅ | ❌ |
 
-**📖 [Complete Feature Comparison](docs/MODE_COMPARISON.md)**
+> **Key insight:** Remote SSE is read-only with ~34% of the tools. Use NPX for full capabilities.
+
+**📖 [Complete Feature Comparison](docs/mode-comparison.md)**
 
 ---
 
@@ -357,6 +342,10 @@ When you first use design system tools:
   - Supports markdown formatting for rich documentation
   - Descriptions appear in Dev Mode for developers
 
+### 🔍 Design-Code Parity (All Modes)
+- `figma_check_design_parity` - Compare Figma component specs against code implementation, producing a scored diff report with actionable fix items
+- `figma_generate_component_doc` - Generate platform-agnostic markdown documentation by merging Figma design data with code-side info
+
 ### 🔧 Variable Management (Local Mode + Desktop Bridge)
 - `figma_create_variable_collection` - Create new variable collections with modes
 - `figma_create_variable` - Create COLOR, FLOAT, STRING, or BOOLEAN variables
@@ -366,6 +355,9 @@ When you first use design system tools:
 - `figma_delete_variable_collection` - Delete collections and all their variables
 - `figma_add_mode` - Add modes to collections (e.g., "Dark", "Mobile")
 - `figma_rename_mode` - Rename existing modes
+- `figma_batch_create_variables` - Create up to 100 variables in one call (10-50x faster)
+- `figma_batch_update_variables` - Update up to 100 variable values in one call
+- `figma_setup_design_tokens` - Create complete token system (collection + modes + variables) atomically
 
 **📖 [Detailed Tool Documentation](docs/TOOLS.md)**
 
@@ -406,6 +398,13 @@ Rename the "Default" mode to "Light Theme"
 Add a "High Contrast" mode to the existing collection
 ```
 
+### Design-Code Parity
+```
+Compare the Button component in Figma against our React implementation
+Check design parity for the Card component before sign-off
+Generate component documentation for the Dialog from our design system
+```
+
 ### Visual Debugging
 ```
 Take a screenshot of the current Figma canvas
@@ -418,7 +417,7 @@ Navigate to this file and capture what's on screen
 
 ## 🎨 AI-Assisted Design Creation
 
-> **⚠️ Local Mode Only:** This feature requires the Desktop Bridge plugin and only works with [Local Mode installation](#for-plugin-developers-local-mode). Remote Mode is read-only and cannot create or modify designs.
+> **⚠️ Local Mode Only:** This feature requires the Desktop Bridge plugin and only works with Local Mode installation (NPX or Local Git). Remote Mode is read-only and cannot create or modify designs.
 
 One of the most powerful capabilities of this MCP server is the ability to **design complete UI components and pages directly in Figma through natural language conversation** with any MCP-compatible AI assistant like Claude Desktop or Claude Code.
 
@@ -491,37 +490,149 @@ This ensures designs aren't just technically correct—they *look* right.
 
 ---
 
-## 🎨 Desktop Bridge Plugin (Local Mode Only)
+## 🎨 Desktop Bridge Plugin (Recommended Connection)
 
-The **Figma Desktop Bridge** plugin enables powerful capabilities:
+The **Figma Desktop Bridge** plugin is the recommended way to connect Figma to the MCP server. It communicates via WebSocket — no special Figma launch flags needed, and it persists across Figma restarts.
 
-### Read Operations
-- ✅ Variables without Enterprise API
-- ✅ Reliable component descriptions (bypasses API bugs)
-- ✅ Multi-mode support (Light/Dark/Brand variants)
+### Setup
 
-### Write Operations
-- ✅ **Design Creation** - Create frames, shapes, text, components via `figma_execute`
-- ✅ **Variable Management** - Full CRUD operations on variables and collections
-- ✅ **Mode Management** - Add and rename modes for multi-theme support
+1. Open Figma Desktop (normal launch — no debug flags needed)
+2. Go to **Plugins → Development → Import plugin from manifest...**
+3. Select `figma-desktop-bridge/manifest.json` from the figma-console-mcp directory
+4. Run the plugin in your Figma file — it auto-connects via WebSocket (scans ports 9223–9232)
+5. Ask your AI: "Check Figma status" to verify the connection
 
-**⚠️ Plugin Limitation:** Only works in Local Mode. Remote mode cannot access it.
-
-**Setup:**
-1. Install Local Mode MCP
-2. Download plugin from [Releases](https://github.com/southleft/figma-console-mcp/releases/latest)
-3. Import plugin: Figma Desktop → Plugins → Development → Import plugin from manifest
-4. Run plugin in your Figma file
-5. Ask Claude: "Create a button component" or "Show me the design variables"
+> **One-time import.** Once imported, the plugin stays in your Development plugins list. Just run it whenever you want to use the MCP.
 
 **📖 [Desktop Bridge Documentation](figma-desktop-bridge/README.md)**
+
+### Capabilities
+
+**Read Operations:**
+- Variables without Enterprise API
+- Reliable component descriptions (bypasses API bugs)
+- Multi-mode support (Light/Dark/Brand variants)
+- Real-time selection tracking and document change monitoring
+
+**Write Operations:**
+- **Design Creation** - Create frames, shapes, text, components via `figma_execute`
+- **Variable Management** - Full CRUD operations on variables and collections
+- **Mode Management** - Add and rename modes for multi-theme support
+
+### How the Transport Works
+
+- The MCP server tries **WebSocket first** (port 9223, instant check) via the Desktop Bridge plugin
+- If no WebSocket client is connected, it falls back to **CDP** (port 9222) if available
+- The transport is selected automatically per-command — no configuration needed
+- All 56+ tools work identically through either transport
+
+**CDP as fallback:** If you also launch Figma with `--remote-debugging-port=9222`, CDP serves as a fallback transport. CDP captures all page-level console logs while WebSocket captures plugin-context logs. `figma_navigate` requires CDP for browser-level navigation; in WebSocket mode it returns the connected file info with guidance instead.
+
+**Multiple files:** The WebSocket server supports multiple simultaneous plugin connections — one per open Figma file. Each connection is tracked by file key with independent state (selection, document changes, console logs).
+
+**Environment variables:**
+- `FIGMA_WS_PORT` — Override the preferred WebSocket port (default: 9223). The server will fall back through a 10-port range starting from this value if the preferred port is occupied.
+- `FIGMA_WS_HOST` — Override the WebSocket server bind address (default: `localhost`). Set to `0.0.0.0` when running inside Docker so the host machine can reach the MCP server.
+
+**Plugin Limitation:** Only works in Local Mode (NPX or Local Git). Remote SSE mode cannot access it.
+
+---
+
+## 🔀 Multi-Instance Support (v1.10.0)
+
+Figma Console MCP now supports **multiple simultaneous instances** — perfect for designers and developers who work across multiple projects or use Claude Desktop's Chat and Code tabs at the same time.
+
+### The Problem (Before v1.10.0)
+
+When two processes tried to start the MCP server (e.g., Claude Desktop's Chat tab and Code tab), the second one would crash with `EADDRINUSE` because both competed for port 9223.
+
+### How It Works Now
+
+- The server tries port **9223** first (the default)
+- If that port is already taken, it automatically tries **9224**, then **9225**, and so on up to **9232**
+- The Desktop Bridge plugin in Figma connects to **all** active servers simultaneously
+- Every server instance receives real-time events (selection changes, document changes, console logs)
+- `figma_get_status` shows which port you're on and lists other active instances
+
+### What This Means for You
+
+| Scenario | Before v1.10.0 | Now |
+|----------|----------------|-----|
+| Two Claude Desktop tabs (Chat + Code) | Second tab crashes | Both work independently |
+| Multiple CLI terminals on different projects | Only one can run | All run simultaneously |
+| Claude Desktop + Claude Code CLI | Port conflict | Both coexist |
+
+### Do I Need to Do Anything?
+
+**If you're running a single instance:** Nothing changes. You'll still use port 9223 as before.
+
+**If you want multi-instance:** Re-import the Desktop Bridge plugin in Figma (Plugins → Development → Import plugin from manifest). This updates the plugin to scan all ports and connect to every active server.
+
+> **Note:** The server-side update happens automatically when you update the npm package. Only the plugin needs a one-time re-import to enable multi-connection support.
+
+---
+
+## 🧩 MCP Apps (Experimental)
+
+Figma Console MCP includes support for **MCP Apps** — rich interactive UI experiences that render directly inside any MCP client that supports the [MCP Apps protocol extension](https://github.com/anthropics/anthropic-cookbook/tree/main/misc/model_context_protocol/ext-apps). Built with the official [`@modelcontextprotocol/ext-apps`](https://www.npmjs.com/package/@modelcontextprotocol/ext-apps) SDK.
+
+> **What are MCP Apps?** Traditional MCP tools return text or images to the AI. MCP Apps go further — they render interactive HTML interfaces inline in the chat, allowing users to browse, filter, and interact with data directly without consuming AI context.
+
+### Token Browser
+
+An interactive design token explorer.
+
+**Usage:** Ask Claude to "browse the design tokens" or "show me the design tokens" while connected to a Figma file.
+
+**Features:**
+- Browse all tokens organized by collection with expandable sections
+- Filter by type (Colors, Numbers, Strings) and search by name/description
+- Per-collection mode columns (Light, Dark, Custom) matching Figma's Variables panel
+- Color swatches, alias resolution, and click-to-copy on any value
+- Works without Enterprise plan via Desktop Bridge (local mode)
+
+### Design System Dashboard
+
+A Lighthouse-style health scorecard that audits your design system across six categories.
+
+**Usage:** Ask Claude to "audit the design system" or "show me design system health" while connected to a Figma file.
+
+**Features:**
+- Overall weighted score (0–100) with six category gauges: Naming, Tokens, Components, Accessibility, Consistency, Coverage
+- Expandable category sections with individual findings, severity indicators, and actionable details
+- Diagnostic locations linking findings to specific variables, components, or collections
+- Tooltips explaining each check's purpose and scoring criteria
+- Refresh button to re-run the audit without consuming AI context
+- Pure scoring engine with no external dependencies — all analysis runs locally
+
+**Enabling MCP Apps:**
+
+MCP Apps are enabled by default in the setup configurations above (via `"ENABLE_MCP_APPS": "true"`). If you set up before v1.10.0 and don't have this in your config, add it to your `env` section:
+
+```json
+"env": {
+  "FIGMA_ACCESS_TOKEN": "figd_YOUR_TOKEN_HERE",
+  "ENABLE_MCP_APPS": "true"
+}
+```
+
+> **Note:** MCP Apps require an MCP client with [ext-apps protocol](https://github.com/anthropics/anthropic-cookbook/tree/main/misc/model_context_protocol/ext-apps) support (e.g. Claude Desktop). This feature is experimental and the protocol may evolve.
+
+### Future MCP Apps Roadmap
+
+Planned MCP Apps:
+
+- **Component Gallery** — Visual browser for searching and previewing components with variant exploration
+- **Style Inspector** — Interactive panel for exploring color, text, and effect styles with live previews
+- **Variable Diff Viewer** — Side-by-side comparison of token values across modes and branches
+
+The architecture supports adding new apps with minimal boilerplate — each app is a self-contained module with its own server-side tool registration and client-side UI.
 
 ---
 
 ## 🚀 Advanced Topics
 
 - **[Setup Guide](docs/SETUP.md)** - Complete setup guide for all MCP clients
-- **[Local Setup Guide](docs/LOCAL_SETUP_GUIDE.md)** - Quick local testing and development setup
 - **[Self-Hosting](docs/SELF_HOSTING.md)** - Deploy your own instance on Cloudflare
 - **[Architecture](docs/ARCHITECTURE.md)** - How it works under the hood
 - **[OAuth Setup](docs/OAUTH_SETUP.md)** - Configure OAuth for self-hosted deployments
@@ -549,18 +660,20 @@ The **Figma Desktop Bridge** plugin enables powerful capabilities:
 
 ## 🛤️ Roadmap
 
-**Current Status:** v1.2.x (Stable) - Production-ready with comprehensive capabilities
+**Current Status:** v1.10.0 (Stable) - Production-ready with multi-instance support, WebSocket Bridge, 56+ tools, Comments API, and MCP Apps
 
-**Coming Soon:**
-- [ ] **Enhanced error messages** - Actionable suggestions for design operations
+**Recent Releases:**
+- [x] **v1.10.0** - Multi-instance support (dynamic port fallback 9223–9232, multi-connection plugin, instance discovery)
+- [x] **v1.9.0** - Figma Comments tools, improved port conflict detection
+- [x] **v1.8.0** - WebSocket Bridge transport (CDP-free connectivity), real-time selection/document tracking, `figma_get_selection` + `figma_get_design_changes` tools
+- [x] **v1.7.0** - MCP Apps (Token Browser, Design System Dashboard), batch variable operations, design-code parity tools
+- [x] **v1.5.0** - Node manipulation tools, component property management, component set arrangement
+- [x] **v1.3.0** - Design creation via `figma_execute`, variable CRUD operations
+
+**Coming Next:**
 - [ ] **Component template library** - Common UI pattern generation
-- [ ] **Batch variant operations** - Create multiple variants efficiently
 - [ ] **Visual regression testing** - Screenshot diff capabilities
-
-**Future:**
-- [ ] **Multi-user debugging** - Collaborative debugging sessions
 - [ ] **Design linting** - Automated compliance and accessibility checks
-- [ ] **VS Code extension** - Simplified setup and integration
 - [ ] **AI enhancements** - Intelligent component suggestions and auto-layout optimization
 
 **📖 [Full Roadmap](docs/ROADMAP.md)**
@@ -584,9 +697,7 @@ npm run dev
 npm run build
 ```
 
-**Note:** This is an ES module project. Use ES module imports (`import`), not CommonJS (`require`).
-
-**📖 [Development Guide](docs/ARCHITECTURE.md)** | **[Local Setup Guide](docs/LOCAL_SETUP_GUIDE.md)**
+**📖 [Development Guide](docs/ARCHITECTURE.md)**
 
 ---
 

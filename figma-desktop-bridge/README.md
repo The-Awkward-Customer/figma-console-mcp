@@ -8,15 +8,19 @@ This plugin enables AI assistants like Claude Code and Claude Desktop to access 
 
 ## Architecture
 
-**For Variables (pre-loaded):**
+The plugin supports two transport layers, automatically negotiated by the MCP server:
+
+**CDP Transport (Chrome DevTools Protocol) — Primary:**
 ```
-Figma Plugin Worker → postMessage → Plugin UI Iframe → window object → Puppeteer → MCP Server
+MCP Server → Puppeteer/CDP (port 9222) → Plugin UI Iframe → postMessage → Plugin Worker → Figma API
 ```
 
-**For Components (on-demand):**
+**WebSocket Transport (Preferred):**
 ```
-MCP Request → Plugin UI → postMessage → Plugin Worker → figma.getNodeByIdAsync() → Returns with description
+MCP Server ←WebSocket (ports 9223-9232)→ Plugin UI ←postMessage→ Plugin Worker → Figma API
 ```
+
+The MCP server prefers WebSocket when a plugin client is connected (instant availability check). If no WebSocket client is connected, it falls back to CDP (requires launching Figma with `--remote-debugging-port=9222`). As of v1.10.0, the server supports multi-instance operation — if port 9223 is already in use, it automatically falls back through ports 9224–9232. The plugin scans all ports and connects to every active server.
 
 **Key Features:**
 - ✅ No Enterprise plan required for variables
@@ -27,6 +31,9 @@ MCP Request → Plugin UI → postMessage → Plugin Worker → figma.getNodeByI
 - ✅ Persistent connection (stays open until closed)
 - ✅ Clean, minimal UI
 - ✅ Real-time data updates
+- ✅ Dual transport: WebSocket (preferred) + CDP (fallback)
+- ✅ Auto-reconnect on connection loss
+- ✅ Multi-instance: connects to all active MCP servers simultaneously (v1.10.0)
 
 ## Installation
 
@@ -123,17 +130,18 @@ figma_get_component({
 
 ### MCP Desktop Connector
 
-**Variables (getVariablesFromPluginUI):**
+**WebSocket Path (Preferred):**
+1. MCP server starts WebSocket server on port 9223 (or next available port in range 9223–9232)
+2. Plugin UI connects as WebSocket client
+3. MCP server sends commands as JSON `{ id, method, params }`
+4. Plugin UI routes to the same `window.*` handlers
+5. Results sent back as `{ id, result }` or `{ id, error }`
+
+**CDP Path (Fallback):**
 1. Connects to Figma Desktop via remote debugging port (9222)
 2. Enumerates plugin UI iframes
-3. Checks for `window.__figmaVariablesData` availability
-4. Retrieves pre-loaded variables data
-
-**Components (getComponentFromPluginUI):**
-1. Connects to same Figma Desktop instance
-2. Finds iframe with `window.requestComponentData` function
-3. Calls function with nodeId parameter
-4. Returns Promise with component data including descriptions
+3. Calls `window.*` functions exposed by ui.html
+4. Returns results via CDP evaluate
 
 ## Troubleshooting
 
@@ -165,11 +173,45 @@ figma_get_component({
 - Verify nodeId format is correct
 - Timeout is set to 10 seconds - complex files may take longer
 
+### WebSocket connection not working
+- Verify the MCP server is running (it starts the WebSocket server on port 9223)
+- Check that the plugin is open in Figma — the WebSocket client is in the plugin UI
+- Check the browser console (Plugins > Development > Open Console) for `[MCP Bridge] WebSocket connected to port 9223`
+- As of v1.10.0, multiple MCP servers can run simultaneously on different ports (9223–9232). If tools aren't working on a fallback port, re-import the plugin manifest to enable multi-port scanning.
+- **Custom ports:** As of v1.10.0, the plugin scans ports 9223–9232 automatically. The `FIGMA_WS_PORT` env var sets the preferred starting port. Multi-instance support works out of the box within this range.
+
 ### Empty or outdated data
 - Plugin fetches variables on load - rerun plugin after making variable changes
 - Component data is fetched on-demand - always returns current state
 - Cache TTL is 5 minutes for variables - use `refreshCache: true` for immediate updates
 - Ensure you're in the correct file (plugin reads current file's data)
+
+## Multi-Instance Support (v1.10.0)
+
+The Desktop Bridge plugin supports connecting to **multiple MCP server instances** simultaneously. This is useful when:
+
+- **Claude Desktop** runs both Chat and Code tabs (each spawns a separate MCP server)
+- **Multiple CLI terminals** are running different projects with the MCP
+- **Claude Desktop + Claude Code CLI** are used together
+
+### How It Works
+
+1. The MCP server tries port 9223 first. If it's taken, it falls back to 9224, 9225, etc. (up to 9232)
+2. The plugin scans **all 10 ports** on startup and connects to every active server
+3. All events (selection changes, document changes, variables, console logs) are **broadcast to every connected server**
+4. Each server instance independently receives real-time data from Figma
+
+### Important: One-Time Plugin Update
+
+If you imported the Desktop Bridge plugin **before v1.10.0**, you need to re-import the manifest once to enable multi-port scanning:
+
+1. In Figma: **Plugins → Development → Import plugin from manifest...**
+2. Select the `manifest.json` file from the `figma-desktop-bridge` directory
+3. Run the plugin — it will now scan all ports and connect to all servers
+
+> **Why?** Figma caches plugin files at the application level. Simply restarting the plugin does NOT reload the code from disk. You must re-import the manifest to force Figma to pick up the new multi-port scanning logic.
+
+Without re-importing, the old plugin code only connects to port 9223. If your server fell back to a different port, the plugin won't find it.
 
 ## Development
 
@@ -211,11 +253,11 @@ View logs: **Plugins → Development → Open Console** (Cmd+Option+I on Mac)
 
 ## Security
 
-- Plugin requires **no network access** (allowedDomains: ["none"])
-- Data never leaves Figma Desktop
+- Plugin network access limited to `localhost` only (for WebSocket bridge)
+- Data never leaves the local machine
 - Uses standard Figma Plugin API (no unofficial APIs)
-- Read-only access (cannot modify variables or components)
 - Component requests are scoped to current file only
+- WebSocket bridge is local-only and unauthenticated — it relies on `localhost` binding for security. Multiple clients may be connected concurrently (one per Figma file). Do not expose the WebSocket port outside `localhost` (e.g., via port forwarding) on untrusted machines
 
 ## Why Desktop Bridge for Components?
 

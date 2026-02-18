@@ -13,9 +13,9 @@ This guide shows real-world scenarios for using Figma Console MCP in your workfl
 
 **Your situation:** You're developing a Figma plugin and want to see console output.
 
-**One-time setup:** Quit Figma Desktop and relaunch with:
-- **macOS:** `open -a "Figma" --args --remote-debugging-port=9222`
-- **Windows:** `cmd /c "%LOCALAPPDATA%\Figma\Figma.exe" --remote-debugging-port=9222`
+**One-time setup:** Connect to Figma Desktop using one of these methods:
+- **Recommended:** Install the Desktop Bridge Plugin (Plugins → Development → Import from manifest) and run it in your file
+- **Alternative:** Quit Figma and relaunch with `--remote-debugging-port=9222` (`open -a "Figma" --args --remote-debugging-port=9222` on macOS)
 
 Then open your design file and run your plugin.
 
@@ -610,7 +610,7 @@ This workflow leverages the screenshot feedback loop for precise design control.
 ## 📚 More Examples
 
 See also:
-- [Tool Documentation](TOOLS.md) - Complete API reference for all 40+ tools
-- [Architecture Overview](ARCHITECTURE.md) - Understanding deployment modes
+- [Tool Documentation](tools) - Complete API reference for all 56+ tools
+- [Architecture Overview](architecture) - Understanding deployment modes
 - [Example Prompts](../README.md#example-prompts) - Quick prompt examples
-- [Troubleshooting](TROUBLESHOOTING.md) - Solutions to common issues
+- [Troubleshooting](troubleshooting) - Solutions to common issues

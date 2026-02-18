@@ -9,6 +9,59 @@ console.log('🌉 [Desktop Bridge] Plugin loaded and ready');
 // Show minimal UI - compact status indicator
 figma.showUI(__html__, { width: 120, height: 36, visible: true, themeColors: true });
 
+// ============================================================================
+// CONSOLE CAPTURE — Intercept console.* in the QuickJS sandbox and forward
+// to ui.html via postMessage so the WebSocket bridge can relay them to the MCP
+// server. This enables console monitoring without CDP.
+// ============================================================================
+(function() {
+  var levels = ['log', 'info', 'warn', 'error', 'debug'];
+  var originals = {};
+  for (var i = 0; i < levels.length; i++) {
+    originals[levels[i]] = console[levels[i]];
+  }
+
+  function safeSerialize(val) {
+    if (val === null || val === undefined) return val;
+    if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') return val;
+    try {
+      // Attempt JSON round-trip for objects/arrays (catches circular refs)
+      return JSON.parse(JSON.stringify(val));
+    } catch (e) {
+      return String(val);
+    }
+  }
+
+  for (var i = 0; i < levels.length; i++) {
+    (function(level) {
+      console[level] = function() {
+        // Call the original so output still appears in Figma DevTools
+        originals[level].apply(console, arguments);
+
+        // Serialize arguments safely
+        var args = [];
+        for (var j = 0; j < arguments.length; j++) {
+          args.push(safeSerialize(arguments[j]));
+        }
+
+        // Build message text from all arguments
+        var messageParts = [];
+        for (var j = 0; j < arguments.length; j++) {
+          messageParts.push(typeof arguments[j] === 'string' ? arguments[j] : String(arguments[j]));
+        }
+
+        figma.ui.postMessage({
+          type: 'CONSOLE_CAPTURE',
+          level: level,
+          message: messageParts.join(' '),
+          args: args,
+          timestamp: Date.now()
+        });
+      };
+    })(levels[i]);
+  }
+})();
+
 // Immediately fetch and send variables data to UI
 (async () => {
   try {
@@ -93,11 +146,6 @@ function serializeCollection(c) {
 
 // Helper to convert hex color to Figma RGB (0-1 range)
 function hexToFigmaRGB(hex) {
-  // Input validation - max 9 chars (#RRGGBBAA)
-  if (typeof hex !== 'string' || hex.length > 9) {
-    throw new Error('Invalid hex color: input must be a string of max 9 characters');
-  }
-
   // Remove # if present
   hex = hex.replace(/^#/, '');
 
@@ -506,11 +554,13 @@ figma.ui.onmessage = async (msg) => {
 
       console.log('🌉 [Desktop Bridge] Variable renamed from "' + oldName + '" to "' + msg.newName + '"');
 
+      var serializedVar = serializeVariable(variable);
+      serializedVar.oldName = oldName;
       figma.ui.postMessage({
         type: 'RENAME_VARIABLE_RESULT',
         requestId: msg.requestId,
         success: true,
-        variable: serializeVariable(variable),
+        variable: serializedVar,
         oldName: oldName
       });
 
@@ -521,6 +571,41 @@ figma.ui.onmessage = async (msg) => {
         requestId: msg.requestId,
         success: false,
         error: error.message || String(error)
+      });
+    }
+  }
+
+  // ============================================================================
+  // SET_VARIABLE_DESCRIPTION - Set description on a variable
+  // ============================================================================
+  else if (msg.type === 'SET_VARIABLE_DESCRIPTION') {
+    try {
+      console.log('🌉 [Desktop Bridge] Setting description on variable:', msg.variableId);
+
+      var variable = await figma.variables.getVariableByIdAsync(msg.variableId);
+      if (!variable) {
+        throw new Error('Variable not found: ' + msg.variableId);
+      }
+
+      variable.description = msg.description || '';
+
+      console.log('🌉 [Desktop Bridge] Variable description set successfully');
+
+      figma.ui.postMessage({
+        type: 'SET_VARIABLE_DESCRIPTION_RESULT',
+        requestId: msg.requestId,
+        success: true,
+        variable: serializeVariable(variable)
+      });
+
+    } catch (error) {
+      var errorMsg = error && error.message ? error.message : String(error);
+      console.error('🌉 [Desktop Bridge] Set variable description error:', errorMsg);
+      figma.ui.postMessage({
+        type: 'SET_VARIABLE_DESCRIPTION_RESULT',
+        requestId: msg.requestId,
+        success: false,
+        error: errorMsg
       });
     }
   }
@@ -587,11 +672,13 @@ figma.ui.onmessage = async (msg) => {
 
       console.log('🌉 [Desktop Bridge] Mode renamed from "' + oldName + '" to "' + msg.newName + '"');
 
+      var serializedCol = serializeCollection(collection);
+      serializedCol.oldName = oldName;
       figma.ui.postMessage({
         type: 'RENAME_MODE_RESULT',
         requestId: msg.requestId,
         success: true,
-        collection: serializeCollection(collection),
+        collection: serializedCol,
         oldName: oldName
       });
 
@@ -861,13 +948,37 @@ figma.ui.onmessage = async (msg) => {
       // Load all pages first (required before accessing children)
       console.log('🌉 [Desktop Bridge] Loading all pages...');
       await figma.loadAllPagesAsync();
-      console.log('🌉 [Desktop Bridge] All pages loaded, searching for components...');
 
-      // Search through all pages
+      // Process pages in batches with event loop yields to prevent UI freeze
+      // This is critical for large design systems that could otherwise crash
       var pages = figma.root.children;
-      pages.forEach(function(page) {
-        findComponents(page);
-      });
+      var PAGE_BATCH_SIZE = 3;  // Process 3 pages at a time
+      var totalPages = pages.length;
+
+      console.log('🌉 [Desktop Bridge] Processing ' + totalPages + ' pages in batches of ' + PAGE_BATCH_SIZE + '...');
+
+      for (var pageIndex = 0; pageIndex < totalPages; pageIndex += PAGE_BATCH_SIZE) {
+        var batchEnd = Math.min(pageIndex + PAGE_BATCH_SIZE, totalPages);
+        var batchPages = [];
+        for (var j = pageIndex; j < batchEnd; j++) {
+          batchPages.push(pages[j]);
+        }
+
+        // Process this batch of pages
+        batchPages.forEach(function(page) {
+          findComponents(page);
+        });
+
+        // Log progress for large files
+        if (totalPages > PAGE_BATCH_SIZE) {
+          console.log('🌉 [Desktop Bridge] Processed pages ' + (pageIndex + 1) + '-' + batchEnd + ' of ' + totalPages + ' (found ' + components.length + ' components so far)');
+        }
+
+        // Yield to event loop between batches to prevent UI freeze and allow cancellation
+        if (batchEnd < totalPages) {
+          await new Promise(function(resolve) { setTimeout(resolve, 0); });
+        }
+      }
 
       console.log('🌉 [Desktop Bridge] Found ' + components.length + ' components and ' + componentSets.length + ' component sets');
 
@@ -985,19 +1096,17 @@ figma.ui.onmessage = async (msg) => {
         // Build detailed error message with actionable guidance
         var errorParts = ['Component not found.'];
 
-        if (msg.componentKey) {
-          errorParts.push('Published component key "' + msg.componentKey + '" could not be imported - it may have been unpublished or deleted from the library.');
-        }
-
-        if (msg.nodeId) {
-          errorParts.push('Local nodeId "' + msg.nodeId + '" does not exist in this file - nodeIds are session-specific and may be stale.');
-        }
-
-        if (!msg.componentKey && !msg.nodeId) {
+        if (msg.componentKey && !msg.nodeId) {
+          errorParts.push('Component key "' + msg.componentKey + '" not found. Note: componentKey only works for components from published libraries. For local/unpublished components, you must provide nodeId instead.');
+        } else if (msg.componentKey && msg.nodeId) {
+          errorParts.push('Neither componentKey "' + msg.componentKey + '" nor nodeId "' + msg.nodeId + '" resolved to a valid component. The identifiers may be stale from a previous session.');
+        } else if (msg.nodeId) {
+          errorParts.push('NodeId "' + msg.nodeId + '" does not exist in this file. NodeIds are session-specific and become stale when Figma restarts or the file is closed.');
+        } else {
           errorParts.push('No componentKey or nodeId was provided.');
         }
 
-        errorParts.push('SUGGESTION: Use figma_search_components to get current component identifiers before instantiating.');
+        errorParts.push('SOLUTION: Call figma_search_components to get fresh identifiers, then pass BOTH componentKey AND nodeId together for reliable instantiation.');
 
         throw new Error(errorParts.join(' '));
       }
@@ -1857,6 +1966,60 @@ figma.ui.onmessage = async (msg) => {
   }
 
   // ============================================================================
+  // GET_FILE_INFO - Report which file this plugin instance is running in
+  // Used by WebSocket bridge to identify the connected file
+  // ============================================================================
+  else if (msg.type === 'GET_FILE_INFO') {
+    try {
+      figma.ui.postMessage({
+        type: 'GET_FILE_INFO_RESULT',
+        requestId: msg.requestId,
+        success: true,
+        fileInfo: {
+          fileName: figma.root.name,
+          fileKey: figma.fileKey || null,
+          currentPage: figma.currentPage.name
+        }
+      });
+    } catch (error) {
+      var errorMsg = error && error.message ? error.message : String(error);
+      figma.ui.postMessage({
+        type: 'GET_FILE_INFO_RESULT',
+        requestId: msg.requestId,
+        success: false,
+        error: errorMsg
+      });
+    }
+  }
+
+  // ============================================================================
+  // RELOAD_UI - Reload the plugin UI iframe (re-establishes WebSocket connection)
+  // Uses figma.showUI(__html__) to reload without restarting code.js
+  // ============================================================================
+  else if (msg.type === 'RELOAD_UI') {
+    try {
+      console.log('🌉 [Desktop Bridge] Reloading plugin UI');
+      figma.ui.postMessage({
+        type: 'RELOAD_UI_RESULT',
+        requestId: msg.requestId,
+        success: true
+      });
+      // Short delay to let the response message be sent before reload
+      setTimeout(function() {
+        figma.showUI(__html__, { width: 120, height: 36, visible: true, themeColors: true });
+      }, 100);
+    } catch (error) {
+      var errorMsg = error && error.message ? error.message : String(error);
+      figma.ui.postMessage({
+        type: 'RELOAD_UI_RESULT',
+        requestId: msg.requestId,
+        success: false,
+        error: errorMsg
+      });
+    }
+  }
+
+  // ============================================================================
   // SET_INSTANCE_PROPERTIES - Update component properties on an instance
   // Uses instance.setProperties() to update TEXT, BOOLEAN, INSTANCE_SWAP, VARIANT
   // ============================================================================
@@ -1872,6 +2035,9 @@ figma.ui.onmessage = async (msg) => {
       if (node.type !== 'INSTANCE') {
         throw new Error('Node must be an INSTANCE. Got: ' + node.type);
       }
+
+      // Load main component first (required for documentAccess: dynamic-page)
+      var mainComponent = await node.getMainComponentAsync();
 
       // Get current properties for reference
       var currentProps = node.componentProperties;
@@ -1928,7 +2094,7 @@ figma.ui.onmessage = async (msg) => {
         instance: {
           id: node.id,
           name: node.name,
-          componentId: node.mainComponent ? node.mainComponent.id : null,
+          componentId: mainComponent ? mainComponent.id : null,
           propertiesSet: Object.keys(propsToSet),
           currentProperties: Object.keys(updatedProps).reduce(function(acc, key) {
             acc[key] = {
@@ -1952,6 +2118,84 @@ figma.ui.onmessage = async (msg) => {
     }
   }
 };
+
+// ============================================================================
+// DOCUMENT CHANGE LISTENER - Forward change events for cache invalidation
+// Fires when variables, styles, or nodes change (by any means — user edits, API, etc.)
+// Requires figma.loadAllPagesAsync() in dynamic-page mode before registering.
+// ============================================================================
+figma.loadAllPagesAsync().then(function() {
+  figma.on('documentchange', function(event) {
+    var hasStyleChanges = false;
+    var hasNodeChanges = false;
+    var changedNodeIds = [];
+
+    for (var i = 0; i < event.documentChanges.length; i++) {
+      var change = event.documentChanges[i];
+      if (change.type === 'STYLE_CREATE' || change.type === 'STYLE_DELETE' || change.type === 'STYLE_PROPERTY_CHANGE') {
+        hasStyleChanges = true;
+      } else if (change.type === 'CREATE' || change.type === 'DELETE' || change.type === 'PROPERTY_CHANGE') {
+        hasNodeChanges = true;
+        if (change.id && changedNodeIds.length < 50) {
+          changedNodeIds.push(change.id);
+        }
+      }
+    }
+
+    if (hasStyleChanges || hasNodeChanges) {
+      figma.ui.postMessage({
+        type: 'DOCUMENT_CHANGE',
+        data: {
+          hasStyleChanges: hasStyleChanges,
+          hasNodeChanges: hasNodeChanges,
+          changedNodeIds: changedNodeIds,
+          changeCount: event.documentChanges.length,
+          timestamp: Date.now()
+        }
+      });
+    }
+  });
+  // Selection change listener — tracks what the user has selected in Figma
+  figma.on('selectionchange', function() {
+    var selection = figma.currentPage.selection;
+    var selectedNodes = [];
+    for (var i = 0; i < Math.min(selection.length, 50); i++) {
+      var node = selection[i];
+      selectedNodes.push({
+        id: node.id,
+        name: node.name,
+        type: node.type,
+        width: node.width,
+        height: node.height
+      });
+    }
+    figma.ui.postMessage({
+      type: 'SELECTION_CHANGE',
+      data: {
+        nodes: selectedNodes,
+        count: selection.length,
+        page: figma.currentPage.name,
+        timestamp: Date.now()
+      }
+    });
+  });
+
+  // Page change listener — tracks which page the user is viewing
+  figma.on('currentpagechange', function() {
+    figma.ui.postMessage({
+      type: 'PAGE_CHANGE',
+      data: {
+        pageId: figma.currentPage.id,
+        pageName: figma.currentPage.name,
+        timestamp: Date.now()
+      }
+    });
+  });
+
+  console.log('🌉 [Desktop Bridge] Document change, selection, and page listeners registered');
+}).catch(function(err) {
+  console.warn('🌉 [Desktop Bridge] Could not register event listeners:', err);
+});
 
 console.log('🌉 [Desktop Bridge] Ready to handle component requests');
 console.log('🌉 [Desktop Bridge] Plugin will stay open until manually closed');

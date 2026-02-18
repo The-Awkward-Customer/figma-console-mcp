@@ -1,11 +1,13 @@
 ---
 title: "Tools Reference"
-description: "Complete API reference for all 40+ MCP tools including parameters, return values, and usage examples."
+description: "Complete API reference for all 56+ MCP tools in Local Mode, including parameters, return values, and usage examples."
 ---
 
 # Available Tools - Detailed Documentation
 
 This guide provides detailed documentation for each tool, including when to use them and best practices.
+
+> **Note:** Local Mode (NPX/Git) provides **56+ tools** with full read/write capabilities. Remote Mode (SSE) provides **21 read-only tools** (including design-code parity tools). Tools marked "Local" in the table below are not available in Remote Mode.
 
 ## Quick Reference
 
@@ -45,6 +47,14 @@ This guide provides detailed documentation for each tool, including when to use 
 | | `figma_delete_variable_collection` | Delete collections | Local |
 | | `figma_add_mode` | Add modes to collections | Local |
 | | `figma_rename_mode` | Rename modes | Local |
+| | `figma_batch_create_variables` | Create up to 100 variables at once | Local |
+| | `figma_batch_update_variables` | Update up to 100 variables at once | Local |
+| | `figma_setup_design_tokens` | Create collection + modes + variables atomically | Local |
+| **🔍 Design-Code Parity** | `figma_check_design_parity` | Compare Figma specs vs code implementation | All |
+| | `figma_generate_component_doc` | Generate component documentation from Figma + code | All |
+| **💬 Comments** | `figma_get_comments` | Get comments on a Figma file | All |
+| | `figma_post_comment` | Post a comment, optionally pinned to a node | All |
+| | `figma_delete_comment` | Delete a comment by ID | All |
 | **📐 Node Manipulation** | `figma_resize_node` | Resize a node | Local |
 | | `figma_move_node` | Move a node | Local |
 | | `figma_clone_node` | Clone a node | Local |
@@ -81,7 +91,7 @@ figma_navigate({
 
 ### `figma_get_status`
 
-Check browser and monitoring status. **In local mode, also validates if Figma Desktop is running with the required `--remote-debugging-port=9222` flag.**
+Check connection and monitoring status. **In local mode, validates transport connectivity (WebSocket and/or CDP) and shows which transport is active.**
 
 **Usage:**
 ```javascript
@@ -90,46 +100,57 @@ figma_get_status()
 
 **Returns:**
 - **Setup validation** (local mode only):
-  - `setup.valid` - Whether Figma Desktop is running with debug flag
-  - `setup.message` - Human-readable status
-  - `setup.setupInstructions` - Step-by-step setup guide (if invalid)
+  - `setup.valid` - Whether a transport (WebSocket or CDP) is available
+  - `setup.message` - Human-readable status including active transport
+  - `setup.transport` - Which transport is active (`websocket`, `cdp`, or `none`)
+  - `setup.setupInstructions` - Step-by-step setup guide (if no transport available)
   - `setup.ai_instruction` - Guidance for AI assistants
 - Browser connection status
 - Console monitoring active/inactive
 - Current URL (if navigated)
 - Number of captured console logs
 
-**Example Response (Local Mode - Setup Valid):**
+**Example Response (Local Mode - WebSocket Connected):**
 ```json
 {
   "mode": "local",
   "setup": {
     "valid": true,
-    "message": "✅ Figma Desktop is running with remote debugging enabled"
+    "message": "✅ Figma Desktop connected via WebSocket (Desktop Bridge Plugin)"
   }
 }
 ```
 
-**Example Response (Local Mode - Setup Invalid):**
+**Example Response (Local Mode - CDP Connected):**
+```json
+{
+  "mode": "local",
+  "setup": {
+    "valid": true,
+    "message": "✅ Figma Desktop connected via CDP (debug port 9222)"
+  }
+}
+```
+
+**Example Response (Local Mode - No Transport):**
 ```json
 {
   "mode": "local",
   "setup": {
     "valid": false,
-    "message": "❌ Figma Desktop is NOT running with --remote-debugging-port=9222",
+    "message": "❌ No connection to Figma Desktop",
     "setupInstructions": {
-      "step1": "QUIT Figma Desktop completely",
-      "step2_macOS": "open -a \"Figma\" --args --remote-debugging-port=9222",
-      "step2_windows": "cmd /c \"%LOCALAPPDATA%\\Figma\\Figma.exe\" --remote-debugging-port=9222"
-    },
-    "ai_instruction": "CRITICAL: User must restart Figma with the debug flag"
+      "recommended": "Install Desktop Bridge Plugin: Figma → Plugins → Development → Import from manifest",
+      "alternative_macOS": "open -a \"Figma\" --args --remote-debugging-port=9222",
+      "alternative_windows": "cmd /c \"%LOCALAPPDATA%\\Figma\\Figma.exe\" --remote-debugging-port=9222"
+    }
   }
 }
 ```
 
 **Best Practice:**
-- Call this tool first when starting a debugging session in local mode
-- If `setup.valid` is false, guide user through setup before using console tools
+- Call this tool first when starting a session in local mode
+- If `setup.valid` is false, guide user to install the Desktop Bridge Plugin (recommended) or restart Figma with debug flag (alternative)
 
 ---
 
@@ -867,6 +888,181 @@ figma_rename_mode({
 
 ---
 
+### `figma_batch_create_variables`
+
+Create multiple variables in a single operation — up to 50x faster than calling `figma_create_variable` repeatedly.
+
+**When to Use:**
+- Creating multiple design tokens at once (e.g., a full color palette)
+- Importing variables from an external source
+- Any time you need to create more than 2-3 variables
+
+**Usage:**
+```javascript
+figma_batch_create_variables({
+  collectionId: "VariableCollectionId:123:456",
+  variables: [
+    {
+      name: "colors/primary/500",
+      resolvedType: "COLOR",
+      description: "Primary brand color",
+      valuesByMode: { "1:0": "#3B82F6", "1:1": "#60A5FA" }
+    },
+    {
+      name: "colors/primary/600",
+      resolvedType: "COLOR",
+      valuesByMode: { "1:0": "#2563EB", "1:1": "#3B82F6" }
+    },
+    {
+      name: "spacing/md",
+      resolvedType: "FLOAT",
+      valuesByMode: { "1:0": 16 }
+    }
+  ]
+})
+```
+
+**Parameters:**
+- `collectionId` (required): Collection ID to create all variables in
+- `variables` (required): Array of 1-100 variable definitions, each with:
+  - `name` (required): Variable name (use `/` for grouping)
+  - `resolvedType` (required): `"COLOR"`, `"FLOAT"`, `"STRING"`, or `"BOOLEAN"`
+  - `description` (optional): Variable description
+  - `valuesByMode` (optional): Object mapping mode IDs to values
+
+**Returns:**
+```json
+{
+  "success": true,
+  "message": "Batch created 3 variables (0 failed)",
+  "created": 3,
+  "failed": 0,
+  "results": [
+    { "success": true, "name": "colors/primary/500", "id": "VariableID:1:1" },
+    { "success": true, "name": "colors/primary/600", "id": "VariableID:1:2" },
+    { "success": true, "name": "spacing/md", "id": "VariableID:1:3" }
+  ]
+}
+```
+
+**Performance:** Executes in a single CDP roundtrip. 10-50x faster than individual calls for bulk operations.
+
+---
+
+### `figma_batch_update_variables`
+
+Update multiple variable values in a single operation — up to 50x faster than calling `figma_update_variable` repeatedly.
+
+**When to Use:**
+- Updating many token values at once (e.g., theme refresh)
+- Syncing variable values from an external source
+- Any time you need to update more than 2-3 variables
+
+**Usage:**
+```javascript
+figma_batch_update_variables({
+  updates: [
+    { variableId: "VariableID:1:1", modeId: "1:0", value: "#2563EB" },
+    { variableId: "VariableID:1:2", modeId: "1:0", value: "#1D4ED8" },
+    { variableId: "VariableID:1:3", modeId: "1:0", value: 20 }
+  ]
+})
+```
+
+**Parameters:**
+- `updates` (required): Array of 1-100 updates, each with:
+  - `variableId` (required): Variable ID to update
+  - `modeId` (required): Mode ID to update value in
+  - `value` (required): New value (COLOR: hex `"#FF0000"`, FLOAT: number, STRING: text, BOOLEAN: true/false)
+
+**Returns:**
+```json
+{
+  "success": true,
+  "message": "Batch updated 3 variables (0 failed)",
+  "updated": 3,
+  "failed": 0,
+  "results": [
+    { "success": true, "variableId": "VariableID:1:1", "name": "colors/primary/500" },
+    { "success": true, "variableId": "VariableID:1:2", "name": "colors/primary/600" },
+    { "success": true, "variableId": "VariableID:1:3", "name": "spacing/md" }
+  ]
+}
+```
+
+**Performance:** Executes in a single CDP roundtrip. 10-50x faster than individual calls for bulk updates.
+
+---
+
+### `figma_setup_design_tokens`
+
+Create a complete design token structure in one atomic operation: collection, modes, and all variables.
+
+**When to Use:**
+- Setting up a new design system from scratch
+- Importing CSS custom properties or design tokens into Figma
+- Creating themed token sets (Light/Dark) with all values at once
+- Bootstrapping a new project with a full token foundation
+
+**Usage:**
+```javascript
+figma_setup_design_tokens({
+  collectionName: "Brand Tokens",
+  modes: ["Light", "Dark"],
+  tokens: [
+    {
+      name: "color/background",
+      resolvedType: "COLOR",
+      description: "Page background",
+      values: { "Light": "#FFFFFF", "Dark": "#1A1A2E" }
+    },
+    {
+      name: "color/text",
+      resolvedType: "COLOR",
+      values: { "Light": "#111827", "Dark": "#F9FAFB" }
+    },
+    {
+      name: "spacing/page",
+      resolvedType: "FLOAT",
+      values: { "Light": 24, "Dark": 24 }
+    }
+  ]
+})
+```
+
+**Parameters:**
+- `collectionName` (required): Name for the new collection
+- `modes` (required): Array of 1-4 mode names (first becomes default)
+- `tokens` (required): Array of 1-100 token definitions, each with:
+  - `name` (required): Token name (use `/` for grouping)
+  - `resolvedType` (required): `"COLOR"`, `"FLOAT"`, `"STRING"`, or `"BOOLEAN"`
+  - `description` (optional): Token description
+  - `values` (required): Object mapping **mode names** (not IDs) to values
+
+**Returns:**
+```json
+{
+  "success": true,
+  "message": "Created collection 'Brand Tokens' with 2 modes and 3 tokens (0 failed)",
+  "collectionId": "VariableCollectionId:1:1",
+  "collectionName": "Brand Tokens",
+  "modes": { "Light": "1:0", "Dark": "1:1" },
+  "created": 3,
+  "failed": 0,
+  "results": [
+    { "success": true, "name": "color/background", "id": "VariableID:1:1" },
+    { "success": true, "name": "color/text", "id": "VariableID:1:2" },
+    { "success": true, "name": "spacing/page", "id": "VariableID:1:3" }
+  ]
+}
+```
+
+**Key Difference from Other Tools:** Values are keyed by **mode name** (e.g., `"Light"`, `"Dark"`) instead of mode ID — the tool resolves names to IDs internally.
+
+**Performance:** Creates everything in a single CDP roundtrip. Ideal for bootstrapping entire token systems.
+
+---
+
 ## 🧩 Component Tools (Local Mode Only)
 
 > **⚠️ Requires Desktop Bridge Plugin**: These tools only work in Local Mode with the Desktop Bridge plugin running in Figma.
@@ -1276,20 +1472,275 @@ figma_get_token_values({
 | Task | Tool |
 |------|------|
 | Create new token collection | `figma_create_variable_collection` |
-| Add design tokens | `figma_create_variable` |
-| Change token values | `figma_update_variable` |
+| Add a single design token | `figma_create_variable` |
+| Add multiple design tokens (3+) | `figma_batch_create_variables` |
+| Change a single token value | `figma_update_variable` |
+| Change multiple token values (3+) | `figma_batch_update_variables` |
+| Set up a full token system from scratch | `figma_setup_design_tokens` |
 | Reorganize token names | `figma_rename_variable` |
 | Remove tokens | `figma_delete_variable` |
 | Add themes (Light/Dark) | `figma_add_mode` |
 | Rename themes | `figma_rename_mode` |
 
+### For Design-Code Parity
+
+| Task | Tool |
+|------|------|
+| Compare Figma specs against code | `figma_check_design_parity` |
+| Generate component documentation | `figma_generate_component_doc` |
+| Audit component before sign-off | `figma_check_design_parity` |
+| Create design system reference docs | `figma_generate_component_doc` |
+| Notify designers of parity drift | `figma_post_comment` |
+| Review existing feedback threads | `figma_get_comments` |
+| Clean up resolved feedback | `figma_delete_comment` |
+
 ### Prerequisites Checklist
 
 Before using write tools, ensure:
 1. ✅ Running in **Local Mode** (not Remote SSE)
-2. ✅ Figma Desktop started with `--remote-debugging-port=9222`
-3. ✅ **Desktop Bridge plugin** is running in Figma
+2. ✅ Connected to Figma Desktop via **Desktop Bridge Plugin** (recommended) or CDP debug mode (alternative)
+3. ✅ **Desktop Bridge plugin** is running in your Figma file
 4. ✅ `figma_get_status` returns `setup.valid: true`
+
+---
+
+## 🔍 Design-Code Parity Tools
+
+### `figma_check_design_parity`
+
+Compare a Figma component's design specs against your code implementation. Produces a scored parity report with actionable fix items.
+
+**When to Use:**
+- Before sign-off on a component implementation
+- During design system audits to catch drift between design and code
+- To verify that code accurately reflects the design spec
+
+**Usage:**
+```javascript
+figma_check_design_parity({
+  fileUrl: 'https://figma.com/design/abc123',
+  nodeId: '695:313',
+  codeSpec: {
+    visual: {
+      backgroundColor: '#FFFFFF',
+      borderColor: '#E4E4E7',
+      borderRadius: 12,
+      opacity: 1
+    },
+    spacing: {
+      paddingTop: 24,
+      paddingRight: 24,
+      paddingBottom: 24,
+      paddingLeft: 24,
+      gap: 24
+    },
+    componentAPI: {
+      props: [
+        { name: 'className', type: 'string', required: false },
+        { name: 'children', type: 'ReactNode', required: false }
+      ]
+    },
+    metadata: {
+      name: 'Card',
+      filePath: 'src/components/card/card.tsx'
+    }
+  },
+  canonicalSource: 'design',
+  enrich: true
+})
+```
+
+**Parameters:**
+- `fileUrl` (optional): Figma file URL (uses current URL if omitted)
+- `nodeId` (required): Component node ID
+- `codeSpec` (required): Structured code-side data with sections:
+  - `visual`: backgroundColor, borderColor, borderRadius, opacity, shadow, etc.
+  - `spacing`: paddingTop/Right/Bottom/Left, gap, width, height, minWidth, maxWidth
+  - `typography`: fontFamily, fontSize, fontWeight, lineHeight, letterSpacing, color
+  - `tokens`: usedTokens array, hardcodedValues array, tokenCoverage percentage
+  - `componentAPI`: props array (name, type, required, defaultValue, description)
+  - `accessibility`: role, ariaLabel, keyboardInteraction, focusManagement, contrastRatio
+  - `metadata`: name, filePath, version, status, tags, description
+- `canonicalSource` (optional): Which source is truth — `"design"` (default) or `"code"`
+- `enrich` (optional): Enable token/enrichment analysis (default: true)
+
+**Returns:**
+- `summary`: Total discrepancies, parity score (0-100), counts by severity (critical/major/minor/info), categories breakdown
+- `discrepancies`: Array of property mismatches with category, severity, design value, code value, and suggestion
+- `actionItems`: Structured fix instructions specifying which side to fix, which Figma tool or code change to apply
+- `designData`: Raw Figma data extracted from the component (fills, strokes, spacing, properties)
+- `codeData`: The codeSpec as provided
+- `ai_instruction`: Structured presentation guide for consistent report formatting
+
+**Parity Score:**
+`score = max(0, 100 - (critical×15 + major×8 + minor×3 + info×1))`
+
+**COMPONENT_SET Handling:**
+When given a COMPONENT_SET node, the tool automatically resolves to the default variant (first child) for visual comparisons (fills, strokes, spacing, typography). Component property definitions and naming are read from the COMPONENT_SET itself.
+
+---
+
+### `figma_generate_component_doc`
+
+Generate platform-agnostic markdown documentation for a component by merging Figma design data with code-side info. Output is compatible with Docusaurus, Mintlify, ZeroHeight, Knapsack, Supernova, and any markdown-based docs platform.
+
+**When to Use:**
+- Generating design system component documentation
+- Creating developer handoff documentation
+- Building a component reference library
+
+**Usage:**
+```javascript
+figma_generate_component_doc({
+  fileUrl: 'https://figma.com/design/abc123',
+  nodeId: '695:313',
+  codeInfo: {
+    importStatement: "import { Button } from '@mylib/ui'",
+    props: [
+      { name: 'variant', type: "'primary' | 'secondary' | 'ghost'", required: false, defaultValue: "'primary'", description: 'Visual style variant' },
+      { name: 'size', type: "'sm' | 'md' | 'lg'", required: false, defaultValue: "'md'", description: 'Button size' }
+    ],
+    events: [
+      { name: 'onClick', payload: 'React.MouseEvent<HTMLButtonElement>', description: 'Fires when clicked' }
+    ],
+    usageExamples: [
+      { title: 'Basic', code: '<Button>Click me</Button>' },
+      { title: 'Destructive', code: '<Button variant="destructive"><Trash2 /> Delete</Button>' }
+    ]
+  },
+  systemName: 'MyDesignSystem',
+  includeFrontmatter: true,
+  enrich: true
+})
+```
+
+**Parameters:**
+- `fileUrl` (optional): Figma file URL (uses current URL if omitted)
+- `nodeId` (required): Component node ID
+- `codeInfo` (optional): Code-side documentation info:
+  - `importStatement`: Import path
+  - `props`: Array of prop definitions (name, type, required, defaultValue, description)
+  - `events`: Array of event definitions
+  - `slots`: Array of slot/sub-component definitions
+  - `usageExamples`: Array of code examples (title + code)
+  - `changelog`: Version history entries
+- `sections` (optional): Toggle individual sections on/off (overview, statesAndVariants, visualSpecs, implementation, accessibility, changelog)
+- `outputPath` (optional): Suggested file path for saving
+- `systemName` (optional): Design system name for documentation headers
+- `enrich` (optional): Enable enrichment analysis (default: true)
+- `includeFrontmatter` (optional): Include YAML frontmatter metadata (default: true)
+
+**Returns:**
+- `componentName`: Resolved component name
+- `markdown`: Complete markdown documentation with frontmatter, overview, states & variants, visual specs, implementation, accessibility sections
+- `includedSections`: Which sections were generated
+- `dataSourceSummary`: What data sources were available (Figma enriched, code info, variables, styles)
+- `suggestedOutputPath`: Where to save the file
+- `ai_instruction`: Guidance for the AI on next steps (saving file, asking user for path)
+
+**COMPONENT_SET Handling:**
+Same as parity checker — resolves to default variant for visual specs, reads property definitions from the COMPONENT_SET.
+
+---
+
+## 💬 Comment Tools
+
+### `figma_get_comments`
+
+Get comments on a Figma file. Returns comment threads with author, message, timestamps, and pinned node locations.
+
+**When to Use:**
+- Reviewing feedback threads on a design file
+- Checking for open comments before a release
+- Retrieving comment IDs to reply to or delete
+
+**Usage:**
+```javascript
+figma_get_comments({
+  fileUrl: 'https://figma.com/design/abc123',
+  include_resolved: false,
+  as_md: true
+})
+```
+
+**Parameters:**
+- `fileUrl` (optional): Figma file URL (uses current URL if omitted)
+- `as_md` (optional): Return comment message bodies as markdown (default: false)
+- `include_resolved` (optional): Include resolved comment threads (default: false)
+
+**Returns:**
+- `comments`: Array of comment objects with `id`, `message`, `user`, `created_at`, `resolved_at`, `client_meta` (pinned location)
+- `summary`: Total, active, resolved, and returned counts
+
+---
+
+### `figma_post_comment`
+
+Post a comment on a Figma file, optionally pinned to a specific design node. Supports replies to existing threads.
+
+**When to Use:**
+- After `figma_check_design_parity` to notify designers of drift
+- Leaving feedback on specific components or elements
+- Replying to an existing comment thread
+
+**Usage:**
+```javascript
+// Pin a comment to a specific node
+figma_post_comment({
+  fileUrl: 'https://figma.com/design/abc123',
+  message: 'Border-radius in code uses 8px but Figma shows 6px. Please update.',
+  node_id: '695:313'
+})
+
+// Reply to an existing comment thread
+figma_post_comment({
+  fileUrl: 'https://figma.com/design/abc123',
+  message: 'Fixed in the latest push.',
+  reply_to_comment_id: '1627922741'
+})
+```
+
+**Parameters:**
+- `fileUrl` (optional): Figma file URL (uses current URL if omitted)
+- `message` (required): The comment message text
+- `node_id` (optional): Node ID to pin the comment to (e.g., `'695:313'`)
+- `x` (optional): X offset for comment placement relative to the node
+- `y` (optional): Y offset for comment placement relative to the node
+- `reply_to_comment_id` (optional): ID of an existing comment to reply to
+
+**Returns:**
+- `comment`: Created comment object with `id`, `message`, `created_at`, `user`, `client_meta`
+
+<Warning>
+**@mentions are not supported via the API.** Including `@name` in the message renders as plain text, not a clickable Figma mention tag. Clickable @mentions with notifications are a Figma UI-only feature. To notify specific people, share the comment link or use Figma's built-in notification system.
+</Warning>
+
+---
+
+### `figma_delete_comment`
+
+Delete a comment from a Figma file by its comment ID.
+
+**When to Use:**
+- Cleaning up test or outdated comments
+- Removing resolved feedback after fixes are confirmed
+- Managing comment threads programmatically
+
+**Usage:**
+```javascript
+figma_delete_comment({
+  fileUrl: 'https://figma.com/design/abc123',
+  comment_id: '1627922741'
+})
+```
+
+**Parameters:**
+- `fileUrl` (optional): Figma file URL (uses current URL if omitted)
+- `comment_id` (required): The ID of the comment to delete (get IDs from `figma_get_comments`)
+
+**Returns:**
+- `success`: Boolean indicating deletion success
+- `deleted_comment_id`: The ID that was deleted
 
 ---
 

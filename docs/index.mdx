@@ -4,7 +4,7 @@ description: "Your design system as an API. Connect AI to Figma for extraction, 
 ---
 
 <Note>
-**New in v1.3** — Branch URL support for design tokens, improved API stability with timeout protection, and auto-detection via navigation.
+**New in v1.9.0** — Figma Comments tools: post design-code parity feedback pinned directly to components, retrieve comment threads, and clean up resolved comments. Closes the design-code communication loop without leaving your AI workflow.
 </Note>
 
 # Your Design System as an API
@@ -128,47 +128,57 @@ Real component data. Real token values. Real code that uses your actual design s
 
 ---
 
-## Quick Start
+## Choose Your Setup
+
+<Warning>
+**Important:** Remote Mode is **read-only** with 21 tools. For design creation, development workflows, variable management, and full capabilities (56+ tools), use NPX Setup.
+</Warning>
+
+<Columns cols={2}>
+  <Card title="NPX Setup (Recommended)" icon="bolt" href="/setup#-npx-setup-recommended">
+    **Full capabilities — 56+ tools**
+
+    Create, modify, and develop with AI. Manage variables, instantiate components, and bridge design to code. Requires Node.js and a Figma token.
+  </Card>
+  <Card title="Remote SSE (Read-Only)" icon="cloud" href="/setup#-remote-sse-read-only-exploration">
+    **Quick exploration — 21 tools**
+
+    Zero setup, just paste a URL. Read design data, take screenshots. Cannot create or modify designs. Best for evaluating the tool.
+  </Card>
+</Columns>
+
+### Quick Start: NPX Setup (Recommended)
 
 <Steps>
-  <Step title="Open Settings">
-    Claude menu → Settings → Connectors
+  <Step title="Get Figma Token">
+    Visit [figma.com/developers/api#access-tokens](https://www.figma.com/developers/api#access-tokens) and create a Personal Access Token
   </Step>
-  <Step title="Add Connector">
-    Click "Add Custom Connector"
+  <Step title="Configure Your MCP Client">
+    Add the server to your MCP client config (Claude Code, Cursor, Windsurf, Claude Desktop, etc.):
+    ```json
+    {
+      "mcpServers": {
+        "figma-console": {
+          "command": "npx",
+          "args": ["-y", "figma-console-mcp@latest"],
+          "env": {
+            "FIGMA_ACCESS_TOKEN": "figd_YOUR_TOKEN_HERE"
+          }
+        }
+      }
+    }
+    ```
   </Step>
-  <Step title="Configure">
-    **Name:** Figma Console
-    **URL:** `https://figma-console-mcp.southleft.com/sse`
+  <Step title="Connect to Figma Desktop">
+    Install the Desktop Bridge Plugin (recommended — one-time setup, no debug flags needed) or start Figma with `--remote-debugging-port=9222` as an alternative
   </Step>
-  <Step title="Connect">
-    OAuth authentication happens automatically on first use
+  <Step title="Restart Your MCP Client">
+    Restart your MCP client to load the new config
   </Step>
 </Steps>
 
 <Card title="Full Setup Guide" icon="book-open" href="/setup">
-  Remote, Local, and NPX installation options with detailed configuration instructions.
-</Card>
-
----
-
-## Deployment Options
-
-<Columns cols={2}>
-  <Card title="Remote Mode" icon="cloud">
-    **Zero setup required**
-
-    Connect via hosted server at `figma-console-mcp.southleft.com`. OAuth authentication, no token management. Best for design system extraction.
-  </Card>
-  <Card title="Local Mode" icon="desktop">
-    **Full capabilities**
-
-    Run locally with Desktop Bridge plugin. Console capture, design creation, variable management. Best for plugin development.
-  </Card>
-</Columns>
-
-<Card title="Compare Modes" icon="code-compare" href="/mode-comparison">
-  Detailed comparison of Remote and Local mode capabilities.
+  Detailed instructions for NPX, Local Git, and Remote SSE installation across all AI clients.
 </Card>
 
 ---
@@ -183,7 +193,7 @@ Real component data. Real token values. Real code that uses your actual design s
     Real scenarios and workflows
   </Card>
   <Card title="All Tools" icon="wrench" href="/tools">
-    Complete reference for 40+ tools
+    Complete reference for 56+ tools
   </Card>
   <Card title="Troubleshooting" icon="circle-question" href="/troubleshooting">
     Common issues and solutions

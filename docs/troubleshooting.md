@@ -7,31 +7,65 @@ description: "Solutions to common issues including browser connection, console l
 
 ## Common Issues and Solutions
 
+### Issue: Claude Code OAuth Completes But Connection Fails
+
+**Symptoms:**
+- Using Claude Code with `claude mcp add --transport sse`
+- OAuth opens in browser and you authorize successfully
+- Connection never establishes after OAuth
+- Server shows "figma-console: not connected" in `/mcp`
+
+**Cause:**
+This is a [known bug in Claude Code's HTTP/SSE transport](https://github.com/anthropics/claude-code/issues/2466). The native SSE transport doesn't properly reconnect after completing the OAuth flow.
+
+**Solution:**
+Use the `mcp-remote` package instead of Claude Code's native SSE transport:
+
+```bash
+claude mcp add figma-console -s user -- npx -y mcp-remote@latest https://figma-console-mcp.southleft.com/sse
+```
+
+Or add to `~/.claude.json` manually:
+
+```json
+{
+  "mcpServers": {
+    "figma-console": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote@latest", "https://figma-console-mcp.southleft.com/sse"]
+    }
+  }
+}
+```
+
+Restart Claude Code (`/mcp` to reconnect) — mcp-remote will open a browser for OAuth, and the connection will work correctly.
+
+**Alternative:** If you're using Claude Code, consider using [Local Mode](/setup#local-mode-setup-advanced) instead. It provides the full feature set including the Desktop Bridge plugin, and doesn't require OAuth (uses a Personal Access Token).
+
+---
+
 ### Plugin Debugging: Simple Workflow ✅
 
 **For Plugin Developers in Local Mode:**
 
-> **🚨 CRITICAL FIRST-TIME SETUP:**
+> **FIRST-TIME SETUP — Choose one:**
 >
-> **Step 1:** Quit Figma Desktop completely (Cmd+Q on macOS / Alt+F4 on Windows)
+> **Option A: Desktop Bridge Plugin (Recommended)**
+> 1. Open Figma Desktop normally (no special flags)
+> 2. Go to **Plugins → Development → Import plugin from manifest...**
+> 3. Select `figma-desktop-bridge/manifest.json` from the figma-console-mcp directory
+> 4. Run the plugin in your Figma file — it auto-connects via WebSocket
 >
-> **Step 2:** Relaunch Figma with remote debugging enabled:
-> - **macOS:** Open Terminal and run:
->   ```bash
->   open -a "Figma" --args --remote-debugging-port=9222
->   ```
-> - **Windows:** Open CMD or PowerShell and run:
->   ```
->   cmd /c "%LOCALAPPDATA%\Figma\Figma.exe" --remote-debugging-port=9222
->   ```
+> ✅ **One-time import.** The plugin stays in your Development plugins list. Just run it each session.
 >
-> **Step 3:** Verify setup worked by visiting http://localhost:9222 in Chrome
-> - You should see a list of inspectable pages
-> - If you see this, the setup is correct!
+> **Option B: CDP Debug Mode (Alternative)**
+> 1. Quit Figma Desktop completely (Cmd+Q on macOS / Alt+F4 on Windows)
+> 2. Relaunch with remote debugging:
+>    - **macOS:** `open -a "Figma" --args --remote-debugging-port=9222`
+>    - **Windows:** `cmd /c "%LOCALAPPDATA%\Figma\Figma.exe" --remote-debugging-port=9222`
+> 3. Verify at http://localhost:9222 — you should see inspectable pages
 >
-> **Step 4:** Open your design file and run your plugin
->
-> ✅ **You only need to do this once per Figma session.** Every time you quit Figma, you'll need to relaunch it with this command.
+> ⚠️ You must relaunch with this flag every time you quit Figma.
 
 ### How to Verify Setup is Working
 
@@ -41,17 +75,56 @@ Before trying to get console logs, verify your setup:
 "Check Figma status"
 ```
 
-You should see:
+You should see something like:
 ```json
 {
   "setup": {
     "valid": true,
-    "message": "✅ Figma Desktop is running with remote debugging enabled"
+    "message": "✅ Figma Desktop connected via WebSocket (Desktop Bridge Plugin)"
   }
 }
 ```
 
 If you see `"valid": false`, the AI will provide step-by-step setup instructions.
+
+---
+
+### WebSocket Bridge Troubleshooting
+
+#### Plugin Shows "Disconnected"
+**Cause:** MCP server is not running (it hosts the WebSocket server on port 9223).
+**Fix:** Start or restart your MCP client (Claude Code, Cursor, etc.) so the MCP server process starts.
+
+#### Plugin Not Appearing in Development Plugins
+**Cause:** Plugin manifest not imported.
+**Fix:** Go to Figma → Plugins → Development → Import plugin from manifest... → select `figma-desktop-bridge/manifest.json`.
+
+#### Port 9223 Already in Use
+**Cause:** Another MCP server instance is running on port 9223 (common with Claude Desktop's dual-tab architecture).
+**Fix (v1.10.0+):** The server now automatically falls back to the next available port in the range 9223–9232. No action needed on the server side. If the plugin can't connect to the fallback port, re-import the Desktop Bridge manifest in Figma (see below).
+
+#### Plugin Not Connecting After Port Fallback
+**Cause:** The Desktop Bridge plugin was imported before v1.10.0 and only scans port 9223. The server fell back to a different port.
+**Fix:** Re-import the Desktop Bridge plugin manifest in Figma:
+1. Go to **Plugins → Development → Import plugin from manifest...**
+2. Select `figma-desktop-bridge/manifest.json` from the figma-console-mcp package directory
+3. Run the plugin — it will now scan ports 9223–9232 and connect to all active servers
+
+> **NPX users:** The manifest is inside the npm cache. Run `figma_get_status` — the AI will show you the exact path via the `pluginPath` field in the status output.
+
+> **Why re-import?** Figma caches plugin files at the application level. Restarting the plugin does NOT reload code from disk. Re-importing the manifest is a one-time step that forces Figma to load the updated multi-port scanning code.
+
+#### Running in Docker
+**Cause:** The WebSocket server binds to `localhost` by default, which is unreachable from the Docker host.
+**Fix:** Set `FIGMA_WS_HOST=0.0.0.0` in your container environment and expose the port with `-p 9223:9223`.
+
+#### Plugin Connected but Commands Timeout
+**Cause:** Plugin may be running in a different Figma file than expected.
+**Fix:** The MCP server routes commands to the active file. Make sure the Desktop Bridge Plugin is running in the file you want to work with. Use `figma_get_status` to see which file is connected.
+
+#### WebSocket Works but CDP Doesn't (or Vice Versa)
+**Cause:** These are independent transports. WebSocket requires the Desktop Bridge Plugin running; CDP requires the `--remote-debugging-port=9222` flag.
+**Fix:** You can use either or both. The MCP server tries WebSocket first and falls back to CDP automatically.
 
 ---
 

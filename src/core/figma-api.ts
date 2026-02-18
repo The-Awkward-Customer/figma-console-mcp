@@ -358,19 +358,75 @@ export class FigmaAPI {
 	}
 
   /**
+   * GET /v1/files/:file_key/comments
+   * Get comments on a file
+   */
+  async getComments(fileKey: string, options?: { as_md?: boolean }): Promise<any> {
+    const params = new URLSearchParams();
+    if (options?.as_md) params.set('as_md', 'true');
+    const query = params.toString() ? `?${params.toString()}` : '';
+    return this.request(`/files/${fileKey}/comments${query}`);
+  }
+
+  /**
+   * POST /v1/files/:file_key/comments
+   * Post a comment on a file
+   */
+  async postComment(
+    fileKey: string,
+    message: string,
+    clientMeta?: { node_id?: string; node_offset?: { x: number; y: number } },
+    commentId?: string,
+  ): Promise<any> {
+    return this.request(`/files/${fileKey}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({
+        message,
+        ...(clientMeta && { client_meta: clientMeta }),
+        ...(commentId && { comment_id: commentId }),
+      }),
+    });
+  }
+
+  /**
+   * DELETE /v1/files/:file_key/comments/:comment_id
+   * Delete a comment on a file
+   */
+  async deleteComment(fileKey: string, commentId: string): Promise<any> {
+    return this.request(`/files/${fileKey}/comments/${commentId}`, {
+      method: 'DELETE',
+    });
+  }
+
+  /**
    * Helper: Get all design tokens (variables) with formatted output
+   * Both local and published can fail gracefully (e.g., 403 without Enterprise plan)
    */
   async getAllVariables(fileKey: string): Promise<{
     local: any;
     published: any;
+    localError?: string;
+    publishedError?: string;
   }> {
-    // Don't catch errors - let them bubble up so proper error messages are shown
-    const [local, published] = await Promise.all([
-      this.getLocalVariables(fileKey),
-      this.getPublishedVariables(fileKey).catch(() => ({ variables: {} })), // Published can fail gracefully
+    // Wrap both in catch handlers to prevent unhandled promise rejections
+    // which can crash the server when REST API returns 403
+    const [localResult, publishedResult] = await Promise.all([
+      this.getLocalVariables(fileKey).catch((err) => {
+        const errorMsg = err instanceof Error ? err.message : String(err);
+        return { error: errorMsg, variables: {}, variableCollections: {} };
+      }),
+      this.getPublishedVariables(fileKey).catch((err) => {
+        const errorMsg = err instanceof Error ? err.message : String(err);
+        return { error: errorMsg, variables: {} };
+      }),
     ]);
 
-    return { local, published };
+    return {
+      local: 'error' in localResult ? { meta: { variables: {}, variableCollections: {} } } : localResult,
+      published: 'error' in publishedResult ? { variables: {} } : publishedResult,
+      ...(('error' in localResult) && { localError: localResult.error }),
+      ...(('error' in publishedResult) && { publishedError: publishedResult.error }),
+    };
   }
 
   /**
