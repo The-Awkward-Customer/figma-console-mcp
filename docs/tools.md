@@ -1,13 +1,13 @@
 ---
 title: "Tools Reference"
-description: "Complete API reference for all 56+ MCP tools in Local Mode, including parameters, return values, and usage examples."
+description: "Complete API reference for all 57+ MCP tools, including parameters, return values, and usage examples."
 ---
 
 # Available Tools - Detailed Documentation
 
 This guide provides detailed documentation for each tool, including when to use them and best practices.
 
-> **Note:** Local Mode (NPX/Git) provides **56+ tools** with full read/write capabilities. Remote Mode (SSE) provides **21 read-only tools** (including design-code parity tools). Tools marked "Local" in the table below are not available in Remote Mode.
+> **Note:** Local Mode (NPX/Git) provides **59+ tools** with full read/write capabilities and real-time monitoring. Remote Mode provides **43 read-only tools** by default, or **(((43 tools)))** (including full write access) when paired with the Desktop Bridge plugin via Cloud Relay. Tools marked "Local" in the table below require Local Mode. Tools marked "Local / Cloud" work in both Local Mode and Cloud Mode (after pairing).
 
 ## Quick Reference
 
@@ -28,42 +28,47 @@ This guide provides detailed documentation for each tool, including when to use 
 | | `figma_get_component_image` | Just the component image | All |
 | | `figma_get_file_data` | File structure with verbosity control | All |
 | | `figma_get_file_for_plugin` | File data optimized for plugins | All |
-| | `figma_get_design_system_summary` | Overview of design system | Local |
-| | `figma_get_token_values` | Get variable values by mode | Local |
-| **✏️ Design Creation** | `figma_execute` | Run Figma Plugin API code | Local |
-| | `figma_arrange_component_set` | Organize variants with labels | Local |
-| | `figma_set_description` | Add component descriptions | Local |
-| **🧩 Components** | `figma_search_components` | Find components by name | Local |
-| | `figma_get_component_details` | Get component details | Local |
-| | `figma_instantiate_component` | Create component instance | Local |
-| | `figma_add_component_property` | Add component property | Local |
-| | `figma_edit_component_property` | Edit component property | Local |
-| | `figma_delete_component_property` | Remove component property | Local |
-| **🔧 Variables** | `figma_create_variable_collection` | Create collections with modes | Local |
-| | `figma_create_variable` | Create new variables | Local |
-| | `figma_update_variable` | Update variable values | Local |
-| | `figma_rename_variable` | Rename variables | Local |
-| | `figma_delete_variable` | Delete variables | Local |
-| | `figma_delete_variable_collection` | Delete collections | Local |
-| | `figma_add_mode` | Add modes to collections | Local |
-| | `figma_rename_mode` | Rename modes | Local |
-| | `figma_batch_create_variables` | Create up to 100 variables at once | Local |
-| | `figma_batch_update_variables` | Update up to 100 variables at once | Local |
-| | `figma_setup_design_tokens` | Create collection + modes + variables atomically | Local |
+| | `figma_get_design_system_kit` | **Full design system in one call** (tokens, components, styles, visual specs) | All |
+| | `figma_get_design_system_summary` | Overview of design system | Local / Cloud |
+| | `figma_get_token_values` | Get variable values by mode | Local / Cloud |
+| **✏️ Design Creation** | `figma_execute` | Run Figma Plugin API code | Local / Cloud |
+| | `figma_arrange_component_set` | Organize variants with labels | Local / Cloud |
+| | `figma_set_description` | Add component descriptions | Local / Cloud |
+| **🧩 Components** | `figma_search_components` | Find components by name (local + library) | Local / Cloud |
+| | `figma_get_library_components` | Discover components from published libraries | Local |
+| | `figma_get_component_details` | Get component details | Local / Cloud |
+| | `figma_instantiate_component` | Create component instance (local + library) | Local / Cloud |
+| | `figma_add_component_property` | Add component property | Local / Cloud |
+| | `figma_edit_component_property` | Edit component property | Local / Cloud |
+| | `figma_delete_component_property` | Remove component property | Local / Cloud |
+| **🔧 Variables** | `figma_create_variable_collection` | Create collections with modes | Local / Cloud |
+| | `figma_create_variable` | Create new variables | Local / Cloud |
+| | `figma_update_variable` | Update variable values | Local / Cloud |
+| | `figma_rename_variable` | Rename variables | Local / Cloud |
+| | `figma_delete_variable` | Delete variables | Local / Cloud |
+| | `figma_delete_variable_collection` | Delete collections | Local / Cloud |
+| | `figma_add_mode` | Add modes to collections | Local / Cloud |
+| | `figma_rename_mode` | Rename modes | Local / Cloud |
+| | `figma_batch_create_variables` | Create up to 100 variables at once | Local / Cloud |
+| | `figma_batch_update_variables` | Update up to 100 variables at once | Local / Cloud |
+| | `figma_setup_design_tokens` | Create collection + modes + variables atomically | Local / Cloud |
 | **🔍 Design-Code Parity** | `figma_check_design_parity` | Compare Figma specs vs code implementation | All |
 | | `figma_generate_component_doc` | Generate component documentation from Figma + code | All |
 | **💬 Comments** | `figma_get_comments` | Get comments on a Figma file | All |
 | | `figma_post_comment` | Post a comment, optionally pinned to a node | All |
 | | `figma_delete_comment` | Delete a comment by ID | All |
-| **📐 Node Manipulation** | `figma_resize_node` | Resize a node | Local |
-| | `figma_move_node` | Move a node | Local |
-| | `figma_clone_node` | Clone a node | Local |
-| | `figma_delete_node` | Delete a node | Local |
-| | `figma_rename_node` | Rename a node | Local |
-| | `figma_set_text` | Set text content | Local |
-| | `figma_set_fills` | Set fill colors | Local |
-| | `figma_set_strokes` | Set stroke colors | Local |
-| | `figma_create_child` | Create child node | Local |
+| **📐 Node Manipulation** | `figma_resize_node` | Resize a node | Local / Cloud |
+| | `figma_move_node` | Move a node | Local / Cloud |
+| | `figma_clone_node` | Clone a node | Local / Cloud |
+| | `figma_delete_node` | Delete a node | Local / Cloud |
+| | `figma_rename_node` | Rename a node | Local / Cloud |
+| | `figma_set_text` | Set text content | Local / Cloud |
+| | `figma_set_fills` | Set fill colors | Local / Cloud |
+| | `figma_set_strokes` | Set stroke colors | Local / Cloud |
+| | `figma_create_child` | Create child node | Local / Cloud |
+| **🖼️ Image** | `figma_set_image_fill` | Set image fill on nodes | Local / Cloud |
+| **🔍 Design Lint** | `figma_lint_design` | WCAG accessibility and design quality checks | Local / Cloud |
+| **☁️ Cloud Relay** | `figma_pair_plugin` | Generate pairing code for Desktop Bridge | Cloud |
 
 ---
 
@@ -91,7 +96,7 @@ figma_navigate({
 
 ### `figma_get_status`
 
-Check connection and monitoring status. **In local mode, validates transport connectivity (WebSocket and/or CDP) and shows which transport is active.**
+Check connection and monitoring status. **In local mode, validates WebSocket transport connectivity and shows connection state.**
 
 **Usage:**
 ```javascript
@@ -100,9 +105,9 @@ figma_get_status()
 
 **Returns:**
 - **Setup validation** (local mode only):
-  - `setup.valid` - Whether a transport (WebSocket or CDP) is available
-  - `setup.message` - Human-readable status including active transport
-  - `setup.transport` - Which transport is active (`websocket`, `cdp`, or `none`)
+  - `setup.valid` - Whether the WebSocket transport is available
+  - `setup.message` - Human-readable status
+  - `setup.transport` - Transport status (`websocket` or `none`)
   - `setup.setupInstructions` - Step-by-step setup guide (if no transport available)
   - `setup.ai_instruction` - Guidance for AI assistants
 - Browser connection status
@@ -121,17 +126,6 @@ figma_get_status()
 }
 ```
 
-**Example Response (Local Mode - CDP Connected):**
-```json
-{
-  "mode": "local",
-  "setup": {
-    "valid": true,
-    "message": "✅ Figma Desktop connected via CDP (debug port 9222)"
-  }
-}
-```
-
 **Example Response (Local Mode - No Transport):**
 ```json
 {
@@ -140,9 +134,8 @@ figma_get_status()
     "valid": false,
     "message": "❌ No connection to Figma Desktop",
     "setupInstructions": {
-      "recommended": "Install Desktop Bridge Plugin: Figma → Plugins → Development → Import from manifest",
-      "alternative_macOS": "open -a \"Figma\" --args --remote-debugging-port=9222",
-      "alternative_windows": "cmd /c \"%LOCALAPPDATA%\\Figma\\Figma.exe\" --remote-debugging-port=9222"
+      "step1": "Install Desktop Bridge Plugin: Figma → Plugins → Development → Import from manifest",
+      "step2": "Run the plugin in your Figma file"
     }
   }
 }
@@ -150,7 +143,7 @@ figma_get_status()
 
 **Best Practice:**
 - Call this tool first when starting a session in local mode
-- If `setup.valid` is false, guide user to install the Desktop Bridge Plugin (recommended) or restart Figma with debug flag (alternative)
+- If `setup.valid` is false, guide user to install and run the Desktop Bridge Plugin
 
 ---
 
@@ -581,9 +574,9 @@ figma_get_file_for_plugin({
 
 ---
 
-## ✏️ Design Creation Tools (Local Mode Only)
+## ✏️ Design Creation Tools
 
-> **⚠️ Requires Desktop Bridge Plugin**: These tools only work in Local Mode with the Desktop Bridge plugin running in Figma.
+> **⚠️ Requires Desktop Bridge Plugin**: These tools require the Desktop Bridge plugin running in Figma. In Local Mode, the plugin connects via WebSocket. In Cloud Mode, pair first using `figma_pair_plugin` to connect through the cloud relay.
 
 ### `figma_execute`
 
@@ -675,9 +668,9 @@ frame.paddingRight = 16;
 
 ---
 
-## 🔧 Variable Management Tools (Local Mode Only)
+## 🔧 Variable Management Tools
 
-> **⚠️ Requires Desktop Bridge Plugin**: These tools only work in Local Mode with the Desktop Bridge plugin running in Figma.
+> **⚠️ Requires Desktop Bridge Plugin**: These tools require the Desktop Bridge plugin running in Figma. In Local Mode, the plugin connects via WebSocket. In Cloud Mode, pair first using `figma_pair_plugin` to connect through the cloud relay.
 
 ### `figma_create_variable_collection`
 
@@ -945,7 +938,7 @@ figma_batch_create_variables({
 }
 ```
 
-**Performance:** Executes in a single CDP roundtrip. 10-50x faster than individual calls for bulk operations.
+**Performance:** Executes in a single Plugin API roundtrip. 10-50x faster than individual calls for bulk operations.
 
 ---
 
@@ -990,7 +983,7 @@ figma_batch_update_variables({
 }
 ```
 
-**Performance:** Executes in a single CDP roundtrip. 10-50x faster than individual calls for bulk updates.
+**Performance:** Executes in a single Plugin API roundtrip. 10-50x faster than individual calls for bulk updates.
 
 ---
 
@@ -1059,37 +1052,101 @@ figma_setup_design_tokens({
 
 **Key Difference from Other Tools:** Values are keyed by **mode name** (e.g., `"Light"`, `"Dark"`) instead of mode ID — the tool resolves names to IDs internally.
 
-**Performance:** Creates everything in a single CDP roundtrip. Ideal for bootstrapping entire token systems.
+**Performance:** Creates everything in a single Plugin API roundtrip. Ideal for bootstrapping entire token systems.
 
 ---
 
-## 🧩 Component Tools (Local Mode Only)
+## 🧩 Component Tools
 
-> **⚠️ Requires Desktop Bridge Plugin**: These tools only work in Local Mode with the Desktop Bridge plugin running in Figma.
+> **⚠️ Requires Desktop Bridge Plugin**: These tools require the Desktop Bridge plugin running in Figma. In Local Mode, the plugin connects via WebSocket. In Cloud Mode, pair first using `figma_pair_plugin` to connect through the cloud relay.
 
 ### `figma_search_components`
 
-Search for components in the current file by name or description.
+Search for components by name or description. Supports both local file search and cross-file published library search.
 
 **When to Use:**
 - Finding existing components to instantiate
 - Discovering available UI building blocks
+- Searching a published design system library from another file
 - Checking if a component already exists before creating
 
 **Usage:**
 ```javascript
+// Search local file (existing behavior)
 figma_search_components({
-  query: "Button",           // Search term
-  includeDescription: true   // Include description in results
+  query: "Button"
+})
+
+// Search a published library by file key
+figma_search_components({
+  query: "Button",
+  libraryFileKey: "abc123XYZ"
+})
+
+// Search a published library by URL
+figma_search_components({
+  query: "Card",
+  libraryFileUrl: "https://www.figma.com/design/abc123/My-Design-System"
 })
 ```
 
 **Parameters:**
-- `query` (required): Search term to match against component names
-- `includeDescription` (optional): Include component descriptions (default: true)
+- `query` (optional): Search term to match against component names or descriptions
+- `category` (optional): Filter by category
+- `libraryFileKey` (optional): File key of a published library for cross-file search
+- `libraryFileUrl` (optional): URL of a published library file (alternative to libraryFileKey)
+- `limit` (optional): Max results (default: 10, max: 25)
+- `offset` (optional): Pagination offset
 
 **Returns:**
-- Array of matching components with ID, name, key, and description
+- Array of matching components with keys, names, variant info, and `source` ("local" or "library")
+
+**Note:** Library search requires `FIGMA_ACCESS_TOKEN` environment variable.
+
+---
+
+### `figma_get_library_components`
+
+Discover published components from a shared/team library file. This is the primary tool for cross-file design system workflows.
+
+**When to Use:**
+- Browsing all components in a published design system
+- Getting component keys for instantiation from another file
+- Auditing a library's component inventory with variant detail
+
+**Usage:**
+```javascript
+// By file key
+figma_get_library_components({
+  libraryFileKey: "abc123XYZ",
+  query: "Button"
+})
+
+// By URL with full variant detail
+figma_get_library_components({
+  libraryFileUrl: "https://www.figma.com/design/abc123/My-Design-System",
+  includeVariants: true,
+  limit: 50
+})
+```
+
+**Parameters:**
+- `libraryFileUrl` (optional): URL of the library file
+- `libraryFileKey` (optional): File key of the library file
+- `query` (optional): Filter by component name or description
+- `limit` (optional): Max results (default: 25, max: 100)
+- `offset` (optional): Pagination offset
+- `includeVariants` (optional): Include individual variant components (default: false)
+
+**Returns:**
+- Component sets with variant counts and keys, standalone components, summary stats, and instantiation examples
+
+**Workflow:**
+1. Call `figma_get_library_components` with your design system file
+2. Find the component you want and note its `key`
+3. Call `figma_instantiate_component` with that `componentKey` — the component is imported from the published library automatically
+
+**Note:** Requires `FIGMA_ACCESS_TOKEN` environment variable. Local mode only.
 
 ---
 
@@ -1226,7 +1283,7 @@ figma_set_description({
 
 ---
 
-## 🔧 Node Manipulation Tools (Local Mode Only)
+## 🔧 Node Manipulation Tools
 
 ### `figma_resize_node`
 
@@ -1361,7 +1418,7 @@ figma_create_child({
 
 ---
 
-## 🏷️ Component Property Tools (Local Mode Only)
+## 🏷️ Component Property Tools
 
 ### `figma_add_component_property`
 
@@ -1417,7 +1474,113 @@ figma_delete_component_property({
 
 ---
 
-## 📊 Design System Summary Tools (Local Mode Only)
+## 📦 Design System Kit
+
+### `figma_get_design_system_kit`
+
+Extract your entire design system — tokens, components, and styles — in a single call. This is the **preferred tool** for design system extraction, replacing separate calls to `figma_get_variables`, `figma_get_component`, and `figma_get_styles`.
+
+Returns component visual specs (exact colors, padding, typography, layout), rendered screenshots, token values per mode (light/dark), and resolved style values. Ideal for AI code generation — the `visualSpec` data provides pixel-accurate reproduction data.
+
+**Available in both Local and Remote modes.**
+
+**Usage:**
+```javascript
+// Full design system extraction
+figma_get_design_system_kit({
+  fileKey: "abc123def"
+})
+
+// Only tokens and components, with images
+figma_get_design_system_kit({
+  fileKey: "abc123def",
+  include: ["tokens", "components"],
+  includeImages: true
+})
+
+// Specific components only
+figma_get_design_system_kit({
+  fileKey: "abc123def",
+  include: ["components"],
+  componentIds: ["1:234", "5:678"]
+})
+
+// Compact format for large design systems
+figma_get_design_system_kit({
+  fileKey: "abc123def",
+  format: "compact"
+})
+```
+
+**Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `fileKey` | string | *(current file)* | Figma file key. If omitted, extracted from the current browser URL. |
+| `include` | array | `["tokens", "components", "styles"]` | Which sections to include. |
+| `componentIds` | array | *(all)* | Specific component node IDs to include. If omitted, all published components are returned. |
+| `includeImages` | boolean | `false` | Include image URLs for components (adds latency). |
+| `format` | `"full"` \| `"summary"` \| `"compact"` | `"full"` | Response detail level. |
+
+**Format options:**
+- **`full`** — Complete data with visual specs and resolved style values. Best for implementing specific components.
+- **`summary`** — Strips variant-level visual specs (medium payload). Good for overview + a few deep-dives.
+- **`compact`** — Only names, types, and property definitions. Best for large design systems or getting an inventory.
+
+**Adaptive compression:** Regardless of format setting, responses are automatically compressed if they exceed safe size limits for the AI context window.
+
+**Returns:**
+- `tokens` — Variables grouped by collection, with full mode support (light/dark/etc.)
+- `components` — Published components with property definitions, variant specs, and visual specs (fills, strokes, effects, corner radius, layout, typography)
+- `styles` — Color, text, and effect styles with resolved values
+- `ai_instruction` — Guidance for the AI on how to use the extracted data
+- `errors` — Any sections that failed to extract (partial results are still returned)
+
+**Example response structure:**
+```json
+{
+  "fileKey": "abc123",
+  "fileName": "My Design System",
+  "generatedAt": "2025-01-15T10:30:00Z",
+  "format": "full",
+  "tokens": {
+    "collections": [{
+      "name": "Colors",
+      "modes": [{ "name": "Light" }, { "name": "Dark" }],
+      "variables": [{
+        "name": "primary",
+        "type": "COLOR",
+        "valuesByMode": {
+          "Light": { "r": 0.26, "g": 0.46, "b": 1 },
+          "Dark": { "r": 0.37, "g": 0.64, "b": 0.98 }
+        }
+      }]
+    }],
+    "summary": { "totalCollections": 3, "totalVariables": 45 }
+  },
+  "components": {
+    "items": [{
+      "name": "Button",
+      "properties": { "variant": { "type": "VARIANT", "values": ["primary", "secondary"] } },
+      "variants": [{ "name": "variant=primary", "id": "1:234" }],
+      "visualSpec": {
+        "fills": [{ "type": "SOLID", "color": "#4375FF" }],
+        "cornerRadius": 8,
+        "layout": { "mode": "HORIZONTAL", "paddingTop": 12, "paddingLeft": 24 }
+      }
+    }],
+    "summary": { "totalComponents": 12, "totalComponentSets": 5 }
+  },
+  "styles": {
+    "items": [{ "name": "Primary/Default", "styleType": "FILL", "resolvedValue": { "fills": [{ "color": "#4375FF" }] } }],
+    "summary": { "totalStyles": 28 }
+  }
+}
+```
+
+---
+
+## 📊 Design System Summary Tools
 
 ### `figma_get_design_system_summary`
 
@@ -1455,6 +1618,19 @@ figma_get_token_values({
 ---
 
 ## AI Decision Guide: Which Tool to Use?
+
+### For Design System Extraction
+
+| Task | Tool |
+|------|------|
+| **Get everything at once** (tokens + components + styles) | `figma_get_design_system_kit` |
+| Get only tokens/variables | `figma_get_design_system_kit` with `include: ["tokens"]` |
+| Get only components with visual specs | `figma_get_design_system_kit` with `include: ["components"]` |
+| Get variables with multi-format export (CSS, Tailwind, Sass) | `figma_get_variables` |
+| Get a quick overview (counts, categories) | `figma_get_design_system_summary` |
+| Feed a design system to an AI code generator | `figma_get_design_system_kit` |
+
+> **Tip:** Prefer `figma_get_design_system_kit` over calling `figma_get_variables`, `figma_get_component`, and `figma_get_styles` separately. It returns all three in a single optimized call with visual specs and resolved values.
 
 ### For Design Creation
 
@@ -1496,11 +1672,16 @@ figma_get_token_values({
 
 ### Prerequisites Checklist
 
-Before using write tools, ensure:
-1. ✅ Running in **Local Mode** (not Remote SSE)
-2. ✅ Connected to Figma Desktop via **Desktop Bridge Plugin** (recommended) or CDP debug mode (alternative)
-3. ✅ **Desktop Bridge plugin** is running in your Figma file
-4. ✅ `figma_get_status` returns `setup.valid: true`
+Before using write tools, ensure one of the following:
+
+**Local Mode:**
+1. ✅ Running in **Local Mode** (NPX/Git)
+2. ✅ **Desktop Bridge plugin** is running in your Figma file
+3. ✅ `figma_get_status` returns `setup.valid: true`
+
+**Cloud Mode:**
+1. ✅ **Desktop Bridge plugin** is running in your Figma file with Cloud Mode enabled
+2. ✅ Paired via `figma_pair_plugin` (or natural language: "connect to my Figma plugin")
 
 ---
 
@@ -1617,13 +1798,19 @@ figma_generate_component_doc({
 **Parameters:**
 - `fileUrl` (optional): Figma file URL (uses current URL if omitted)
 - `nodeId` (required): Component node ID
-- `codeInfo` (optional): Code-side documentation info:
+- `codeInfo` (optional): Code-side documentation info. Read the component source code first, then fill in relevant sections:
   - `importStatement`: Import path
+  - `filePath`: Component file path
+  - `packageName`: Package name
   - `props`: Array of prop definitions (name, type, required, defaultValue, description)
-  - `events`: Array of event definitions
-  - `slots`: Array of slot/sub-component definitions
-  - `usageExamples`: Array of code examples (title + code)
-  - `changelog`: Version history entries
+  - `events`: Array of event definitions (name, payload, description)
+  - `slots`: Array of slot/sub-component definitions (name, description)
+  - `usageExamples`: Array of code examples (title, code, language)
+  - `changelog`: Version history entries (version, date, changes)
+  - `variantDefinition`: CVA or variant definition code block (rendered in Implementation section)
+  - `subComponents`: Array of composable sub-parts (name, description, element, dataSlot, props)
+  - `sourceFiles`: Array of related files (path, role, variants, description) — used for Source Files table and Storybook link detection
+  - `baseComponent`: Base component attribution (name, url, description) — e.g., "Built on shadcn/ui Alert"
 - `sections` (optional): Toggle individual sections on/off (overview, statesAndVariants, visualSpecs, implementation, accessibility, changelog)
 - `outputPath` (optional): Suggested file path for saving
 - `systemName` (optional): Design system name for documentation headers
@@ -1741,6 +1928,187 @@ figma_delete_comment({
 **Returns:**
 - `success`: Boolean indicating deletion success
 - `deleted_comment_id`: The ID that was deleted
+
+---
+
+## 🖼️ Image Tools
+
+### `figma_set_image_fill`
+
+Set an image fill on one or more Figma nodes. Accepts base64-encoded image data or (in Local Mode) an absolute file path.
+
+**Mode:** Local / Cloud
+
+**When to Use:**
+- Applying photos, illustrations, or textures to frames and shapes
+- Setting hero images, avatars, or background images
+- Replacing placeholder images with real assets
+
+**Usage:**
+```javascript
+// Base64 image data
+figma_set_image_fill({
+  nodeIds: ["123:456", "789:012"],
+  imageData: "iVBORw0KGgo...",  // base64-encoded PNG or JPEG
+  scaleMode: "FILL"
+})
+
+// File path (Local Mode only)
+figma_set_image_fill({
+  nodeIds: ["123:456"],
+  imageData: "/tmp/hero-image.jpg",
+  scaleMode: "FIT"
+})
+```
+
+**Parameters:**
+- `nodeIds` (required): Array of node IDs to apply the image fill to
+- `imageData` (required): Base64-encoded image data (JPEG/PNG), or an absolute file path starting with `/` (Local Mode only)
+- `scaleMode` (optional): How the image fills the node — `"FILL"` (default), `"FIT"`, `"CROP"`, or `"TILE"`
+
+**Returns:**
+- `imageHash`: Figma's internal hash for the created image
+- `updatedCount`: Number of nodes successfully updated
+- `nodes`: Array of updated node IDs and names
+
+---
+
+## 🔍 Design Lint Tool
+
+### `figma_lint_design`
+
+Run accessibility (WCAG) and design quality checks on the current page or a specific node tree. Returns categorized findings with severity levels.
+
+**Mode:** Local / Cloud
+
+**When to Use:**
+- Checking designs for WCAG accessibility compliance
+- Finding hardcoded colors that should use design tokens
+- Detecting detached components in your file
+- Auditing naming conventions and layout quality
+- Pre-handoff quality checks
+
+**Usage:**
+```javascript
+// Lint the current page for all issues
+figma_lint_design()
+
+// Only WCAG accessibility checks
+figma_lint_design({
+  rules: ["wcag"]
+})
+
+// Only design system hygiene
+figma_lint_design({
+  rules: ["design-system"]
+})
+
+// Specific rules only
+figma_lint_design({
+  rules: ["wcag-contrast", "detached-component"],
+  maxFindings: 50
+})
+
+// Lint a specific node tree
+figma_lint_design({
+  nodeId: "123:456",
+  maxDepth: 5
+})
+```
+
+**Parameters:**
+- `nodeId` (optional): Node ID to lint (defaults to current page)
+- `rules` (optional): Rule filter — `["all"]` (default), `["wcag"]`, `["design-system"]`, `["layout"]`, or specific rule IDs
+- `maxDepth` (optional): Maximum tree depth to traverse (default: 10)
+- `maxFindings` (optional): Maximum findings before stopping (default: 100)
+
+**Rule Groups:**
+
+| Group | Rules | What It Checks |
+|-------|-------|---------------|
+| `wcag` | `wcag-contrast`, `wcag-text-size`, `wcag-target-size`, `wcag-line-height` | WCAG accessibility compliance |
+| `design-system` | `hardcoded-color`, `no-text-style`, `default-name`, `detached-component` | Design system hygiene |
+| `layout` | `no-autolayout`, `empty-container` | Layout quality |
+
+**Individual Rules:**
+
+| Rule | Severity | Description |
+|------|----------|-------------|
+| `wcag-contrast` | critical | Text foreground/background contrast ratio below WCAG AA (4.5:1 normal, 3:1 large text) |
+| `wcag-text-size` | warning | Text nodes with font size below 12px |
+| `wcag-target-size` | critical | Interactive elements (buttons, inputs, etc.) smaller than 24x24px |
+| `wcag-line-height` | warning | Line height below 1.5x the font size (supports pixel and percent values) |
+| `hardcoded-color` | warning | Solid fills not bound to a variable or paint style |
+| `no-text-style` | warning | Text nodes without an applied text style |
+| `default-name` | warning | Nodes with generic Figma names (Frame 1, Rectangle 3, etc.) |
+| `detached-component` | warning | Frames with component naming convention (contains "/") but not actually a component or instance |
+| `no-autolayout` | warning | Frames with 2+ children that don't use auto-layout |
+| `empty-container` | info | Frames with zero children |
+
+**Returns:**
+```json
+{
+  "rootNodeId": "0:1",
+  "rootNodeName": "My Page",
+  "nodesScanned": 142,
+  "categories": [
+    {
+      "rule": "wcag-contrast",
+      "severity": "critical",
+      "count": 3,
+      "description": "Text does not meet WCAG AA contrast ratio",
+      "nodes": [
+        { "id": "1:2", "name": "Label", "ratio": "2.3:1", "required": "4.5:1", "fg": "#AAAAAA", "bg": "#FFFFFF" }
+      ]
+    }
+  ],
+  "summary": {
+    "critical": 3,
+    "warning": 8,
+    "info": 1,
+    "total": 12
+  }
+}
+```
+
+**Natural language triggers:**
+- "Check my design for accessibility issues"
+- "Lint this page"
+- "Find hardcoded colors"
+- "Are there any detached components?"
+- "Run a WCAG contrast check"
+- "Audit the design quality"
+
+---
+
+## ☁️ Cloud Relay
+
+### `figma_pair_plugin`
+
+Generate a pairing code to connect the Figma Desktop Bridge plugin to the cloud relay. This enables write operations from web-based AI clients.
+
+**Mode:** Cloud only (available on `/mcp` endpoint)
+
+**Parameters:** None
+
+**Returns:**
+- `code` — 6-character alphanumeric pairing code (uppercase, no ambiguous characters)
+- `expiresIn` — Expiry time (5 minutes)
+- Instructions for the user
+
+**Natural language triggers:**
+- "Connect to my Figma plugin"
+- "Pair with my design file"
+- "Set up the cloud connection"
+- "Link Figma to this chat"
+
+**How it works:**
+1. Generates a unique 6-character code stored in KV with 5-minute TTL
+2. User enters code in the Desktop Bridge plugin's Cloud Mode section
+3. Plugin connects via WebSocket to the cloud relay Durable Object
+4. All subsequent write tool calls route through the relay to the plugin
+
+**Important:** The pairing code expires after 5 minutes. If it expires before the plugin connects, generate a new one.
 
 ---
 

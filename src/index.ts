@@ -11,6 +11,7 @@
 
 import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { BrowserManager, type Env } from "./browser-manager.js";
 import { ConsoleMonitor } from "./core/console-monitor.js";
@@ -21,6 +22,13 @@ import { FigmaAPI, extractFileKey, formatVariables, formatComponentData } from "
 import { registerFigmaAPITools } from "./core/figma-tools.js";
 import { registerDesignCodeTools } from "./core/design-code-tools.js";
 import { registerCommentTools } from "./core/comment-tools.js";
+import { registerDesignSystemTools } from "./core/design-system-tools.js";
+import { PluginRelayDO, generatePairingCode } from "./core/cloud-websocket-relay.js";
+import { CloudWebSocketConnector } from "./core/cloud-websocket-connector.js";
+import { registerWriteTools } from "./core/write-tools.js";
+
+// Re-export PluginRelayDO so Cloudflare Workers can bind it as a Durable Object
+export { PluginRelayDO } from "./core/cloud-websocket-relay.js";
 // Note: MCP Apps (Token Browser, Dashboard) are only available in local mode
 // They require Node.js file system APIs for serving HTML that don't work in Cloudflare Workers
 
@@ -33,7 +41,7 @@ const logger = createChildLogger({ component: "mcp-server" });
 export class FigmaConsoleMCPv3 extends McpAgent {
 	server = new McpServer({
 		name: "Figma Console MCP",
-		version: "1.8.0",
+		version: "1.14.0",
 	});
 
 	private browserManager: BrowserManager | null = null;
@@ -878,6 +886,74 @@ export class FigmaConsoleMCPv3 extends McpAgent {
 			},
 		);
 
+		// ================================================================
+		// Cloud Write Relay — Pairing Tool
+		// ================================================================
+		this.server.tool(
+			"figma_pair_plugin",
+			"Pair the Figma Desktop Bridge plugin to this cloud session for write access. Returns a 6-character code the user enters in the plugin's Cloud Mode section.",
+			{},
+			async () => {
+				try {
+					const env = this.env as Env;
+					const code = generatePairingCode();
+
+					// Create a unique DO ID for this relay session
+					const relayDoId = env.PLUGIN_RELAY.newUniqueId().toString();
+
+					// Store pairing code → relay DO ID in KV (5-min TTL, one-time use)
+					await env.OAUTH_TOKENS.put(`pairing:${code}`, relayDoId, {
+						expirationTtl: 300,
+					});
+
+					// Store relay DO ID in this MCP DO's storage for session persistence
+					await this.ctx.storage.put('relayDoId', relayDoId);
+
+					return {
+						content: [{
+							type: "text" as const,
+							text: JSON.stringify({
+								pairingCode: code,
+								expiresIn: "5 minutes",
+								instructions: [
+									"1. Open the Desktop Bridge plugin in Figma Desktop",
+									"2. Click the 'Cloud Mode' toggle in the plugin UI",
+									`3. Enter pairing code: ${code}`,
+									"4. Click 'Connect' — the plugin will connect to the cloud relay",
+									"5. Once paired, write tools (variables, components, nodes) work through the cloud"
+								],
+							}, null, 2),
+						}],
+					};
+				} catch (error) {
+					const errorMessage = error instanceof Error ? error.message : String(error);
+					return {
+						content: [{ type: "text" as const, text: JSON.stringify({ error: errorMessage }) }],
+						isError: true,
+					};
+				}
+			},
+		);
+
+		// ================================================================
+		// Cloud Desktop Connector factory
+		// ================================================================
+		const getCloudDesktopConnector = async (): Promise<any> => {
+			const env = this.env as Env;
+			const relayDoId = await this.ctx.storage.get<string>('relayDoId');
+			if (!relayDoId) {
+				throw new Error('No cloud relay session. Call figma_pair_plugin first to pair the Desktop Bridge plugin.');
+			}
+			const doId = env.PLUGIN_RELAY.idFromString(relayDoId);
+			const stub = env.PLUGIN_RELAY.get(doId);
+			const connector = new CloudWebSocketConnector(stub);
+			await connector.initialize();
+			return connector;
+		};
+
+		// Register all write/manipulation tools via shared function
+		registerWriteTools(this.server, getCloudDesktopConnector);
+
 		// Register Figma API tools (Tools 8-14)
 		// Pass isRemoteMode: true to suppress Desktop Bridge mentions in tool descriptions
 		registerFigmaAPITools(
@@ -888,7 +964,8 @@ export class FigmaConsoleMCPv3 extends McpAgent {
 			() => this.browserManager || null,
 			() => this.ensureInitialized(),
 			undefined, // variablesCache
-			{ isRemoteMode: true }
+			{ isRemoteMode: true },
+			getCloudDesktopConnector,
 		);
 
 		// Register Design-Code Parity & Documentation tools
@@ -897,7 +974,8 @@ export class FigmaConsoleMCPv3 extends McpAgent {
 			async () => await this.getFigmaAPI(),
 			() => this.browserManager?.getCurrentUrl() || null,
 			undefined, // variablesCache
-			{ isRemoteMode: true }
+			{ isRemoteMode: true },
+			getCloudDesktopConnector,
 		);
 
 		// Register Comment tools
@@ -905,6 +983,15 @@ export class FigmaConsoleMCPv3 extends McpAgent {
 			this.server,
 			async () => await this.getFigmaAPI(),
 			() => this.browserManager?.getCurrentUrl() || null,
+			{ isRemoteMode: true },
+		);
+
+		// Register Design System Kit tool
+		registerDesignSystemTools(
+			this.server,
+			async () => await this.getFigmaAPI(),
+			() => this.browserManager?.getCurrentUrl() || null,
+			undefined, // variablesCache
 			{ isRemoteMode: true },
 		);
 
@@ -921,11 +1008,53 @@ export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext) {
 		const url = new URL(request.url);
 
+		// Use canonical origin for OAuth redirect URIs so they match the Figma OAuth app config
+		// regardless of whether the request comes via workers.dev or custom domain
+		const oauthOrigin = env.CANONICAL_ORIGIN || url.origin;
+
 		// Redirect /docs to subdomain
 		if (url.pathname === "/docs" || url.pathname.startsWith("/docs/")) {
 			const newPath = url.pathname.replace(/^\/docs\/?/, "/");
 			const redirectUrl = `https://docs.figma-console-mcp.southleft.com${newPath}${url.search}`;
 			return Response.redirect(redirectUrl, 301);
+		}
+
+		// ================================================================
+		// Cloud Write Relay — Plugin WebSocket pairing endpoint
+		// ================================================================
+		if (url.pathname === "/ws/pair") {
+			const code = url.searchParams.get("code");
+			if (!code) {
+				return new Response(JSON.stringify({ error: "Missing pairing code" }), {
+					status: 400,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+
+			// Look up pairing code in KV
+			const pairingKey = `pairing:${code.toUpperCase()}`;
+			const relayDoId = await env.OAUTH_TOKENS.get(pairingKey);
+
+			if (!relayDoId) {
+				return new Response(JSON.stringify({ error: "Invalid or expired pairing code" }), {
+					status: 404,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+
+			// Delete used code (one-time use)
+			await env.OAUTH_TOKENS.delete(pairingKey);
+
+			// Forward WebSocket upgrade to the relay DO
+			const doId = env.PLUGIN_RELAY.idFromString(relayDoId);
+			const stub = env.PLUGIN_RELAY.get(doId);
+
+			// Rewrite URL to the relay DO's /ws/connect path
+			const relayUrl = new URL(request.url);
+			relayUrl.pathname = "/ws/connect";
+			const relayRequest = new Request(relayUrl.toString(), request);
+
+			return stub.fetch(relayRequest);
 		}
 
 		// SSE endpoint for remote MCP clients
@@ -1005,9 +1134,222 @@ export default {
 			return FigmaConsoleMCPv3.serveSSE("/sse").fetch(request, env, ctx);
 		}
 
-		// HTTP endpoint for direct MCP communication
+		// Streamable HTTP endpoint for MCP communication (current spec)
+		// Supports POST (client→server) and optional GET (server→client SSE)
 		if (url.pathname === "/mcp") {
-			return FigmaConsoleMCPv3.serve("/mcp").fetch(request, env, ctx);
+			// Validate Authorization header per MCP OAuth 2.1 spec
+			const authHeader = request.headers.get("Authorization");
+
+			if (!authHeader || !authHeader.startsWith("Bearer ")) {
+				logger.warn({ pathname: url.pathname }, "MCP request missing Authorization header - returning 401 with resource_metadata");
+				const resourceMetadataUrl = `${url.origin}/.well-known/oauth-protected-resource`;
+				return new Response(JSON.stringify({
+					error: "unauthorized",
+					error_description: "Authorization header with Bearer token is required"
+				}), {
+					status: 401,
+					headers: {
+						"Content-Type": "application/json",
+						"WWW-Authenticate": `Bearer resource_metadata="${resourceMetadataUrl}"`
+					}
+				});
+			}
+
+			const bearerToken = authHeader.substring(7);
+			const bearerKey = `bearer_token:${bearerToken}`;
+
+			try {
+				const tokenDataJson = await env.OAUTH_TOKENS.get(bearerKey);
+
+				if (!tokenDataJson) {
+					logger.warn({ pathname: url.pathname }, "MCP request with invalid Bearer token");
+					const resourceMetadataUrl = `${url.origin}/.well-known/oauth-protected-resource`;
+					return new Response(JSON.stringify({
+						error: "invalid_token",
+						error_description: "Bearer token is invalid or expired"
+					}), {
+						status: 401,
+						headers: {
+							"Content-Type": "application/json",
+							"WWW-Authenticate": `Bearer resource_metadata="${resourceMetadataUrl}", error="invalid_token"`
+						}
+					});
+				}
+
+				const tokenData = JSON.parse(tokenDataJson) as { sessionId: string; expiresAt: number };
+
+				if (tokenData.expiresAt < Date.now()) {
+					logger.warn({ pathname: url.pathname, sessionId: tokenData.sessionId }, "MCP request with expired Bearer token");
+					const resourceMetadataUrl = `${url.origin}/.well-known/oauth-protected-resource`;
+					return new Response(JSON.stringify({
+						error: "invalid_token",
+						error_description: "Bearer token has expired"
+					}), {
+						status: 401,
+						headers: {
+							"Content-Type": "application/json",
+							"WWW-Authenticate": `Bearer resource_metadata="${resourceMetadataUrl}", error="invalid_token"`
+						}
+					});
+				}
+
+				logger.info({ pathname: url.pathname, sessionId: tokenData.sessionId }, "MCP request authenticated successfully");
+			} catch (error) {
+				logger.error({ error, pathname: url.pathname }, "Error validating Bearer token for MCP endpoint");
+				return new Response(JSON.stringify({
+					error: "server_error",
+					error_description: "Failed to validate authorization"
+				}), {
+					status: 500,
+					headers: { "Content-Type": "application/json" }
+				});
+			}
+
+			// Token is valid — use stateless transport (no Durable Objects)
+			// The Bearer token IS the Figma access token, so we use it directly
+			const figmaAccessToken = bearerToken;
+			const statelessApi = new FigmaAPI({ accessToken: figmaAccessToken });
+
+			const transport = new WebStandardStreamableHTTPServerTransport({
+				sessionIdGenerator: undefined, // Stateless — no session persistence needed
+			});
+
+			const statelessServer = new McpServer({
+				name: "Figma Console MCP",
+				version: "1.14.0",
+			});
+
+			// ================================================================
+			// Cloud Write Relay — Pairing Tool (stateless /mcp path)
+			// Uses KV keyed by bearer token instead of DO storage
+			// ================================================================
+			statelessServer.tool(
+				"figma_pair_plugin",
+				"Pair the Figma Desktop Bridge plugin to this cloud session for write access. Returns a 6-character code the user enters in the plugin's Cloud Mode section.",
+				{},
+				async () => {
+					try {
+						const code = generatePairingCode();
+						const relayDoId = env.PLUGIN_RELAY.newUniqueId().toString();
+
+						// Store pairing code → relay DO ID in KV (5-min TTL, one-time use)
+						await env.OAUTH_TOKENS.put(`pairing:${code}`, relayDoId, {
+							expirationTtl: 300,
+						});
+
+						// Store relay DO ID keyed by bearer token for session persistence
+						await env.OAUTH_TOKENS.put(`relay:${bearerToken}`, relayDoId, {
+							expirationTtl: 86400, // 24h — matches typical session length
+						});
+
+						return {
+							content: [{
+								type: "text" as const,
+								text: JSON.stringify({
+									pairingCode: code,
+									expiresIn: "5 minutes",
+									instructions: [
+										"1. Open the MCP Bridge plugin in Figma Desktop",
+										"2. Click the '▶ Cloud Mode' toggle in the plugin UI",
+										`3. Enter pairing code: ${code}`,
+										"4. Click 'Connect' — the plugin will connect to the cloud relay",
+										"5. Once paired, write tools (variables, components, nodes) work through the cloud"
+									],
+								}, null, 2),
+							}],
+						};
+					} catch (error) {
+						const errorMessage = error instanceof Error ? error.message : String(error);
+						return {
+							content: [{ type: "text" as const, text: JSON.stringify({ error: errorMessage }) }],
+							isError: true,
+						};
+					}
+				},
+			);
+
+			// Cloud Desktop Connector factory (stateless /mcp path)
+			const getCloudDesktopConnector = async (): Promise<any> => {
+				const relayDoId = await env.OAUTH_TOKENS.get(`relay:${bearerToken}`);
+				if (!relayDoId) {
+					throw new Error('No cloud relay session. Call figma_pair_plugin first to pair the Desktop Bridge plugin.');
+				}
+				const doId = env.PLUGIN_RELAY.idFromString(relayDoId);
+				const stub = env.PLUGIN_RELAY.get(doId);
+				const connector = new CloudWebSocketConnector(stub);
+				await connector.initialize();
+				return connector;
+			};
+
+			// Build a getCurrentUrl that resolves from the relay DO's file info
+			const getCloudFileUrl = (): string | null => {
+				// This is synchronous — we cache the file URL after first relay status check
+				return cloudFileUrlCache;
+			};
+			let cloudFileUrlCache: string | null = null;
+
+			// Pre-fetch file info from relay if paired
+			try {
+				const relayDoId = await env.OAUTH_TOKENS.get(`relay:${bearerToken}`);
+				if (relayDoId) {
+					const doId = env.PLUGIN_RELAY.idFromString(relayDoId);
+					const stub = env.PLUGIN_RELAY.get(doId);
+					const statusRes = await stub.fetch('https://relay/relay/status');
+					const status = await statusRes.json() as { connected?: boolean; fileInfo?: { fileKey?: string | null } };
+					if (status.connected && status.fileInfo?.fileKey) {
+						cloudFileUrlCache = `https://www.figma.com/design/${status.fileInfo.fileKey}`;
+					}
+				}
+			} catch {
+				// No relay session or not paired — cloudFileUrlCache stays null
+			}
+
+			// Register all write/manipulation tools via shared function
+			registerWriteTools(statelessServer, getCloudDesktopConnector);
+
+			// Register REST API tools with the authenticated Figma API
+			registerFigmaAPITools(
+				statelessServer,
+				async () => statelessApi,
+				getCloudFileUrl,
+				() => null, // No console monitor
+				() => null, // No browser manager
+				undefined,  // No ensureInitialized
+				new Map(),  // Fresh variables cache per request
+				{ isRemoteMode: true },
+				getCloudDesktopConnector,
+			);
+
+			registerDesignCodeTools(
+				statelessServer,
+				async () => statelessApi,
+				getCloudFileUrl,
+				new Map(), // Fresh variables cache per request
+				{ isRemoteMode: true },
+				getCloudDesktopConnector,
+			);
+
+			registerCommentTools(
+				statelessServer,
+				async () => statelessApi,
+				getCloudFileUrl,
+			);
+
+			registerDesignSystemTools(
+				statelessServer,
+				async () => statelessApi,
+				getCloudFileUrl,
+				new Map(), // Fresh variables cache per request
+				{ isRemoteMode: true },
+			);
+
+			await statelessServer.connect(transport);
+			const response = await transport.handleRequest(request);
+
+			if (response) {
+				return response;
+			}
+			return new Response("No response from MCP transport", { status: 500 });
 		}
 
 		// ============================================================
@@ -1023,7 +1365,7 @@ export default {
 			const metadata = {
 				resource: url.origin,
 				authorization_servers: [`${url.origin}/`],
-				scopes_supported: ["file_content:read", "library_content:read", "file_variables:read"],
+				scopes_supported: ["file_content:read", "file_variables:read", "library_content:read"],
 				bearer_methods_supported: ["header"],
 				resource_signing_alg_values_supported: ["RS256"]
 			};
@@ -1043,7 +1385,7 @@ export default {
 				authorization_endpoint: `${url.origin}/authorize`,
 				token_endpoint: `${url.origin}/token`,
 				registration_endpoint: `${url.origin}/oauth/register`,
-				scopes_supported: ["file_content:read", "library_content:read", "file_variables:read"],
+				scopes_supported: ["file_content:read", "file_variables:read", "library_content:read"],
 				response_types_supported: ["code"],
 				grant_types_supported: ["authorization_code", "refresh_token"],
 				token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
@@ -1115,8 +1457,8 @@ export default {
 			// Redirect to Figma OAuth
 			const figmaAuthUrl = new URL("https://www.figma.com/oauth");
 			figmaAuthUrl.searchParams.set("client_id", env.FIGMA_OAUTH_CLIENT_ID);
-			figmaAuthUrl.searchParams.set("redirect_uri", `${url.origin}/oauth/callback`);
-			figmaAuthUrl.searchParams.set("scope", "file_content:read,library_content:read,file_variables:read");
+			figmaAuthUrl.searchParams.set("redirect_uri", `${oauthOrigin}/oauth/callback`);
+			figmaAuthUrl.searchParams.set("scope", "file_content:read,file_variables:read,library_content:read");
 			figmaAuthUrl.searchParams.set("state", stateToken);
 			figmaAuthUrl.searchParams.set("response_type", "code");
 
@@ -1169,7 +1511,7 @@ export default {
 						token_type: "Bearer",
 						expires_in: Math.max(0, Math.floor((tokenData.expiresAt - Date.now()) / 1000)),
 						refresh_token: tokenData.refreshToken,
-						scope: "file_content:read library_content:read file_variables:read"
+						scope: "file_content:read file_variables:read library_content:read"
 					}), {
 						headers: {
 							"Content-Type": "application/json",
@@ -1260,7 +1602,7 @@ export default {
 					token_type: "Bearer",
 					expires_in: tokenData.expires_in,
 					refresh_token: tokenData.refresh_token || refreshToken,
-					scope: "file_content:read library_content:read file_variables:read"
+					scope: "file_content:read file_variables:read library_content:read"
 				}), {
 					headers: {
 						"Content-Type": "application/json",
@@ -1346,12 +1688,12 @@ export default {
 				expirationTtl: 600 // 10 minutes
 			});
 
-			const redirectUri = `${url.origin}/oauth/callback`;
+			const redirectUri = `${oauthOrigin}/oauth/callback`;
 
 			const figmaAuthUrl = new URL("https://www.figma.com/oauth");
 			figmaAuthUrl.searchParams.set("client_id", env.FIGMA_OAUTH_CLIENT_ID);
 			figmaAuthUrl.searchParams.set("redirect_uri", redirectUri);
-			figmaAuthUrl.searchParams.set("scope", "file_content:read,library_content:read,file_variables:read");
+			figmaAuthUrl.searchParams.set("scope", "file_content:read,file_variables:read,library_content:read");
 			figmaAuthUrl.searchParams.set("state", stateToken);
 			figmaAuthUrl.searchParams.set("response_type", "code");
 
@@ -1412,7 +1754,7 @@ export default {
 				const credentials = btoa(`${env.FIGMA_OAUTH_CLIENT_ID}:${env.FIGMA_OAUTH_CLIENT_SECRET}`);
 
 				const tokenParams = new URLSearchParams({
-					redirect_uri: `${url.origin}/oauth/callback`,
+					redirect_uri: `${oauthOrigin}/oauth/callback`,
 					code,
 					grant_type: "authorization_code"
 				});
@@ -1650,7 +1992,7 @@ export default {
 				JSON.stringify({
 					status: "healthy",
 					service: "Figma Console MCP",
-					version: "1.8.0",
+					version: "1.14.0",
 					endpoints: {
 						mcp: ["/sse", "/mcp"],
 						oauth_mcp_spec: ["/.well-known/oauth-authorization-server", "/authorize", "/token", "/oauth/register"],
@@ -1706,13 +2048,13 @@ export default {
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>Figma Console MCP - The Most Comprehensive MCP Server for Figma</title>
 	<link rel="icon" type="image/svg+xml" href="https://docs.figma-console-mcp.southleft.com/favicon.svg">
-	<meta name="description" content="Turn your Figma design system into a living API. 56+ tools give AI assistants deep access to design tokens, component specs, variables, and programmatic design creation.">
+	<meta name="description" content="Turn your Figma design system into a living API. 59+ tools give AI assistants deep access to design tokens, component specs, variables, and programmatic design creation.">
 
 	<!-- Open Graph -->
 	<meta property="og:type" content="website">
 	<meta property="og:url" content="https://figma-console-mcp.southleft.com">
 	<meta property="og:title" content="Figma Console MCP - Turn Your Design System Into a Living API">
-	<meta property="og:description" content="The most comprehensive MCP server for Figma. 56+ tools give AI assistants deep access to design tokens, components, variables, and programmatic design creation.">
+	<meta property="og:description" content="The most comprehensive MCP server for Figma. 59+ tools give AI assistants deep access to design tokens, components, variables, and programmatic design creation.">
 	<meta property="og:image" content="https://docs.figma-console-mcp.southleft.com/images/og-image.jpg">
 	<meta property="og:image:width" content="1200">
 	<meta property="og:image:height" content="630">
@@ -1720,7 +2062,7 @@ export default {
 	<!-- Twitter -->
 	<meta name="twitter:card" content="summary_large_image">
 	<meta name="twitter:title" content="Figma Console MCP - Turn Your Design System Into a Living API">
-	<meta name="twitter:description" content="The most comprehensive MCP server for Figma. 56+ tools give AI assistants deep access to design tokens, components, variables, and programmatic design creation.">
+	<meta name="twitter:description" content="The most comprehensive MCP server for Figma. 59+ tools give AI assistants deep access to design tokens, components, variables, and programmatic design creation.">
 	<meta name="twitter:image" content="https://docs.figma-console-mcp.southleft.com/images/og-image.jpg">
 
 	<meta name="theme-color" content="#0D9488">
@@ -1819,6 +2161,15 @@ export default {
 		}
 
 		.nav a:hover { color: var(--color-text); }
+
+		.nav a.sponsor-link {
+			color: #db61a2;
+			display: flex;
+			align-items: center;
+			gap: 5px;
+		}
+		.nav a.sponsor-link:hover { color: #ea4aaa; }
+		.nav a.sponsor-link svg { width: 14px; height: 14px; fill: currentColor; }
 
 		.theme-toggle {
 			display: flex;
@@ -2540,6 +2891,7 @@ export default {
 				<a href="https://github.com/southleft/figma-console-mcp">GitHub</a>
 				<a href="https://www.npmjs.com/package/figma-console-mcp">npm</a>
 				<a href="https://southleft.com/insights/ai/figma-console-mcp-ai-powered-design-system-management/">Blog</a>
+				<a href="https://github.com/sponsors/southleft" class="sponsor-link"><svg viewBox="0 0 16 16"><path d="M4.25 2.5c-1.336 0-2.75 1.164-2.75 3 0 2.15 1.58 4.144 3.365 5.682A20.6 20.6 0 0 0 8 13.393a20.6 20.6 0 0 0 3.135-2.211C12.92 9.644 14.5 7.65 14.5 5.5c0-1.836-1.414-3-2.75-3-1.373 0-2.609.986-3.029 2.456a.749.749 0 0 1-1.442 0C6.859 3.486 5.623 2.5 4.25 2.5"/></svg>Sponsor</a>
 			</nav>
 			<button class="theme-toggle" aria-label="Toggle theme">
 				<svg class="moon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -2567,6 +2919,7 @@ export default {
 			<a href="https://github.com/southleft/figma-console-mcp">GitHub</a>
 			<a href="https://www.npmjs.com/package/figma-console-mcp">npm</a>
 			<a href="https://southleft.com/insights/ai/figma-console-mcp-ai-powered-design-system-management/">Blog</a>
+			<a href="https://github.com/sponsors/southleft" style="color: #db61a2;">♥ Sponsor</a>
 		</nav>
 	</div>
 
@@ -2593,7 +2946,7 @@ export default {
 			<div class="grid-cell showcase-cell rule-left">
 				<div class="showcase-label">What AI Can Access</div>
 				<div class="showcase-stat">
-					<span class="number">56+</span>
+					<span class="number">59+</span>
 					<span class="label">MCP tools for Figma</span>
 				</div>
 				<div class="capability-list">
@@ -2610,8 +2963,16 @@ export default {
 						<span>Programmatic design creation</span>
 					</div>
 					<div class="capability-item">
-						<svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-						<span>Real-time plugin debugging</span>
+						<svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+						<span>WCAG accessibility linting</span>
+					</div>
+					<div class="capability-item">
+						<svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z"/></svg>
+						<span>Cloud relay for web AI clients</span>
+					</div>
+					<div class="capability-item">
+						<svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+						<span>Visual debugging and screenshots</span>
 					</div>
 				</div>
 			</div>
@@ -2659,8 +3020,8 @@ export default {
 				<div class="capability-icon">
 					<svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
 				</div>
-				<h3>Plugin Debugging</h3>
-				<p>Capture real-time console logs from Figma plugins. Let AI analyze errors and suggest fixes without context switching.</p>
+				<h3>Visual Debugging</h3>
+				<p>Capture screenshots, inspect node properties, and track selection changes. Let AI analyze your designs and suggest improvements.</p>
 			</div>
 		</div>
 
@@ -2690,7 +3051,11 @@ export default {
 					</div>
 					<div class="prompt-item">
 						<svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
-						<span>"Why is my plugin throwing this error?"</span>
+						<span>"Check my design for accessibility issues"</span>
+					</div>
+					<div class="prompt-item">
+						<svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+						<span>"Connect to my Figma plugin and create a card component"</span>
 					</div>
 				</div>
 			</div>
@@ -2714,7 +3079,7 @@ export default {
 					</li>
 					<li>
 						<svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg>
-						<span>Debug Figma plugins without leaving your workflow</span>
+						<span>Lint designs for accessibility and quality issues</span>
 					</li>
 				</ul>
 			</div>
@@ -2775,7 +3140,7 @@ export default {
 			<div class="grid-cell getting-started-cell">
 				<div class="getting-started-content">
 					<h3>Ready to get started?</h3>
-					<p>Setup varies based on your needs: remote mode for quick API access, or local mode for full plugin debugging. Our docs will guide you through the right path.</p>
+					<p>Three ways to connect: local mode for full capabilities, cloud mode for web AI clients like Claude.ai and v0, or remote mode for quick read-only access. Our docs will guide you through the right path.</p>
 				</div>
 				<div class="getting-started-actions">
 					<a href="https://docs.figma-console-mcp.southleft.com/setup" class="btn btn-primary">
@@ -2815,6 +3180,7 @@ export default {
 			<a href="https://docs.figma-console-mcp.southleft.com">Docs</a>
 			<a href="https://github.com/southleft/figma-console-mcp">GitHub</a>
 			<a href="https://www.npmjs.com/package/figma-console-mcp">npm</a>
+			<a href="https://github.com/sponsors/southleft" style="color: #db61a2;">♥ Sponsor</a>
 		</div>
 	</footer>
 

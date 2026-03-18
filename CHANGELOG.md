@@ -5,6 +5,111 @@ All notable changes to Figma Console MCP will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.0] - 2026-03-18
+
+### Added
+- **`figma_get_library_components` tool** — Discover published components from shared/team library files via the Figma REST API. Enables cross-file design system workflows: search a library file by URL or file key, get component keys with full variant detail, then instantiate them in your working file with `figma_instantiate_component`. Supports search filtering, pagination, and variant inclusion.
+- **Cross-file library search in `figma_search_components`** — New `libraryFileKey` and `libraryFileUrl` parameters let you search for components in a published library from another file. When omitted, existing local search behavior is preserved.
+
+### Changed
+- **`figma_instantiate_component` description** — Updated to clarify support for both local and published library components. For library components, pass just the `componentKey` from library search results.
+
+### Fixed
+- **Variant-to-component-set matching** — Fixed variant grouping in REST API responses. The Figma REST API returns `containingComponentSet` as an object `{ name, nodeId }`, not a boolean. Added triple-fallback matching (object nodeId, containing_frame nodeId, component_set_id) to correctly associate variants with their parent component sets across all API response formats.
+
+
+## [1.13.0] - 2026-03-14
+
+### Added
+- **`figma_lint_design` tool** — Run WCAG accessibility and design quality checks directly against Figma's node tree. 10 rules across 3 categories:
+  - **WCAG Accessibility**: Color contrast (AA 4.5:1 / AAA 7:1 / large text 3:1), text minimum size (12px), interactive touch target minimum (24x24px), line height (1.5x font size with PIXELS and PERCENT support)
+  - **Design System Hygiene**: Hardcoded colors (fills not bound to variables/styles), missing text styles, default/generic names, detached components (frames with component naming but no component reference)
+  - **Layout Quality**: Missing auto-layout on multi-child frames, empty containers
+  - Supports rule group filtering (`wcag`, `design-system`, `layout`) and individual rule IDs
+  - Configurable tree depth and max findings limits
+  - Opacity-aware contrast checking with `approximate` flag for semi-transparent fills
+  - Works in both local and cloud relay modes
+
+## [1.12.2] - 2026-03-13
+
+### Fixed
+- **Plugin crash when interacting with slot-based components** — Accessing `.name` on instance sublayers inside slots throws "does not exist" in Figma's Plugin API. Added try/catch guards around selection change handler, component children traversal, component set variant parsing, and recursive node walking. The plugin now silently skips unresolvable slot sublayers instead of crashing. (Thanks [@JannikSchulz](https://github.com) for reporting)
+
+## [1.12.1] - 2026-03-13
+
+### Added
+- **`figma_set_image_fill` tool** — Set image fills on one or more Figma nodes. Accepts base64-encoded JPEG/PNG or file paths (local mode). Supports FILL, FIT, CROP, and TILE scale modes. Works in both local and cloud relay modes. (Thanks [@Gururagavendra](https://github.com/Gururagavendra) — [#31](https://github.com/southleft/figma-console-mcp/pull/31))
+
+## [1.12.0] - 2026-03-13
+
+### Added
+- **Cloud Write Relay** — Web-based AI clients (Claude.ai, v0, Replit, Lovable) can now create and modify Figma designs through a cloud relay. Pair the Desktop Bridge plugin via a 6-character code and get full write access (43 tools) without installing Node.js locally.
+  - `figma_pair_plugin` tool generates pairing codes (5-minute TTL) on the `/mcp` endpoint
+  - `PluginRelayDO` Cloudflare Durable Object bridges commands via hibernation-aware WebSocket
+  - `CloudWebSocketConnector` implements `IFigmaConnector` for cloud-to-plugin routing
+  - `registerWriteTools()` shared function provides 27 write tools to both local and cloud paths
+  - Desktop Bridge plugin gains Cloud Mode toggle with pairing code input and connect/disconnect
+- **`CANONICAL_ORIGIN` environment variable** — Ensures OAuth redirect URIs use your custom domain instead of the default `workers.dev` URL. Optional with safe fallback to `url.origin`.
+
+### Changed
+- **Remote mode expanded from 22 to 43 tools** — When paired via Cloud Relay, remote mode gains all 27 write tools (design creation, variable management, node manipulation) plus the pairing tool. Read-only mode (without pairing) remains available with 15 REST API tools.
+- **Desktop Bridge plugin renamed back to "Figma Desktop Bridge"** — Reverted from "MCP Bridge" to avoid confusion for existing local mode users.
+- **Documentation restructured for three-tier model** — README, setup guide, mode comparison, tools reference, use cases, architecture, and Desktop Bridge docs updated to reflect Remote (read-only) / Cloud+Relay / Local setup options.
+
+### Fixed
+- **Cloud relay connection dropping between AI turns** — Durable Object now uses `ctx.getWebSockets('plugin')` and DO storage instead of in-memory class properties, surviving hibernation cycles.
+- **Disconnect button not working in Desktop Bridge Cloud Mode** — `attachWsHandlers()` was overwriting the cloud-specific `onclose` handler. Fixed with chained disconnect callback and immediate UI reset.
+
+## [1.11.6] - 2026-03-12
+
+### Added
+- **`--print-path` CLI flag** — Run `npx figma-console-mcp --print-path` to print the Desktop Bridge plugin manifest directory and exit. Useful for scripting and automation when you need to locate the plugin files without starting the server. Resolves #22.
+
+### Fixed
+- **Port exhaustion from zombie MCP processes** — Claude Desktop's known double-spawn bug and orphaned process issue could cause zombie MCP server instances to accumulate across WebSocket ports 9223-9232, eventually exhausting all available ports. Added three-layer zombie detection: heartbeat refresh (30s `lastSeen` updates), stale heartbeat detection (>5 min without refresh), and age ceiling (>4h for pre-v1.12 instances without heartbeat support). Zombie processes are terminated with SIGTERM to free their ports. Backward compatible with port files from older versions. Resolves #20.
+
+## [1.11.5] - 2026-03-12
+
+### Fixed
+- **12 dependency vulnerabilities resolved** — `npm audit fix` clears all 12 reported vulnerabilities including 1 critical (basic-ftp path traversal), 6 high (hono XSS/prototype pollution, rollup path traversal, express-rate-limit bypass, minimatch ReDoS), and 5 moderate (undici, ajv, js-yaml, lodash). All fixes are semver-compatible transitive dependency updates. Resolves #18.
+
+## [1.11.4] - 2026-03-12
+
+### Added
+- **SERVER_HELLO protocol** — WebSocket server sends identity message (port, PID, version, uptime) on new connections for debugging and logging
+- **SERVER_HELLO test** — Test coverage for the new protocol message
+
+### Fixed
+- **Infinite WebSocket port scanning console spam** — Replaced unbounded retry loop with 3 initial scans (3s, 6s backoff) then stop. Disconnect reconnect capped at 5 attempts per port. Eliminates `ERR_CONNECTION_REFUSED` noise in Figma plugin console.
+- **Manifest HTTP port entries** — Added explicit `http://localhost:9223`–`9232` entries to `allowedDomains` and `devAllowedDomains`. Figma's domain matching requires explicit ports for HTTP requests; bare `http://localhost` doesn't cover ported requests.
+
+## [1.11.2] - 2026-02-25
+
+### Fixed
+- **`figma_take_screenshot` failing without explicit `nodeId` in WebSocket mode** — The synthesized URL from the Desktop Bridge connection lacked a `?node-id=` parameter, causing the tool to throw "No node ID found" when no `nodeId` was passed. The plugin now reports `currentPageId` alongside `currentPage`, and the server includes it in the synthesized URL so `figma_take_screenshot` (and any future URL-dependent tool) resolves the current page automatically.
+
+## [1.11.1] - 2026-02-24
+
+### Fixed
+- **Frontmatter description overflow in `figma_generate_component_doc`** — When Figma descriptions contained multiple sections (overview, When to Use, Variants, etc.), the entire blob was dumped into the YAML `description` field. Now extracts only the overview paragraph.
+- **Malformed Variant Matrix markdown tables** — Table rows were missing leading/trailing pipe characters, producing invalid markdown. Tables now render correctly in all markdown viewers.
+- **Property metadata leaking into Content Guidelines and Accessibility sections** — Figma per-property documentation blocks (e.g., "Show Left Icon: True – Purpose") were being parsed into content and accessibility sections instead of being filtered out. Added pattern detection to route these to the discard bucket.
+
+### Added
+- **Storybook link in generated docs** — When `codeInfo.sourceFiles` includes a Storybook stories file, a `[View Storybook]` link is added to the doc header alongside Open in Figma and View Source.
+
+## [1.11.0] - 2026-02-22
+
+### Changed
+- **Complete removal of CDP (Chrome DevTools Protocol) references** — Figma has blocked `--remote-debugging-port`, making CDP non-functional. All user-facing error messages, tool descriptions, status responses, and AI instructions now reference only the WebSocket Desktop Bridge plugin. Internal legacy code is retained for backwards compatibility but is no longer surfaced to users or AI models.
+- **`figma_get_status` response simplified** — Removed `transport.cdp`, `browser`, and `availablePages` fields. Setup instructions no longer present CDP as an option. The response is now WebSocket-only.
+- **Improved multi-file active tracking** — The most recently connected file now becomes the active file (previously the first connection held priority). When multiple files have the Desktop Bridge plugin open, switching tabs and interacting in Figma (selecting nodes, changing pages) immediately updates the active file via `SELECTION_CHANGE` and `PAGE_CHANGE` events.
+
+### Fixed
+- **Dead CDP probe on startup** — `checkFigmaDesktop()` was making a `fetch()` call to `localhost:9222/json/version` with a 3-second timeout on every server start, even though the result was never used. Removed the dead code path.
+- **Incorrect transport type in `figma_reconnect`** — When the browser manager reconnected, the tool reported `transport: "cdp"` even though CDP is no longer active. Now correctly reports `transport: "websocket"`.
+- **Active file not switching on new plugin open** — When opening the Desktop Bridge plugin in a new Figma tab while other tabs were already connected, the active file stayed on the first-connected file instead of switching to the newly opened one. The server now tracks which file connected most recently and uses `selectionCount` from `FILE_INFO` to identify the user's focused tab.
+
 ## [1.10.0] - 2026-02-12
 
 ### Added
@@ -242,6 +347,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Real-time Figma Desktop Bridge plugin
 - Support for both local (stdio) and Cloudflare Workers deployment
 
+[1.14.0]: https://github.com/southleft/figma-console-mcp/compare/v1.13.1...v1.14.0
+[1.11.5]: https://github.com/southleft/figma-console-mcp/compare/v1.11.4...v1.11.5
+[1.11.4]: https://github.com/southleft/figma-console-mcp/compare/v1.11.2...v1.11.4
+[1.11.2]: https://github.com/southleft/figma-console-mcp/compare/v1.11.1...v1.11.2
+[1.11.1]: https://github.com/southleft/figma-console-mcp/compare/v1.11.0...v1.11.1
+[1.11.0]: https://github.com/southleft/figma-console-mcp/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/southleft/figma-console-mcp/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/southleft/figma-console-mcp/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/southleft/figma-console-mcp/compare/v1.8.0...v1.9.0

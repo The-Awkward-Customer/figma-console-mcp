@@ -1,7 +1,7 @@
 /**
  * WebSocket Figma Connector
  *
- * Implements IFigmaConnector using WebSocket transport instead of CDP.
+ * Implements IFigmaConnector using the WebSocket Desktop Bridge transport.
  * Each method sends a command to the plugin UI via WebSocket and waits
  * for the response — same window.* functions, different transport.
  *
@@ -268,6 +268,27 @@ export class WebSocketConnector implements IFigmaConnector {
 
   async setInstanceProperties(nodeId: string, properties: any): Promise<any> {
     return this.wsServer.sendCommand('SET_INSTANCE_PROPERTIES', { nodeId, properties });
+  }
+
+  // ============================================================================
+  // Image fill
+  // ============================================================================
+
+  async setImageFill(nodeIds: string[], imageData: string, scaleMode = 'FILL'): Promise<any> {
+    return this.wsServer.sendCommand('SET_IMAGE_FILL', { nodeIds, imageData, scaleMode }, 60000);
+  }
+
+  // ============================================================================
+  // Design lint
+  // ============================================================================
+
+  async lintDesign(nodeId?: string, rules?: string[], maxDepth?: number, maxFindings?: number): Promise<any> {
+    const params: any = {};
+    if (nodeId) params.nodeId = nodeId;
+    if (rules) params.rules = rules;
+    if (maxDepth !== undefined) params.maxDepth = maxDepth;
+    if (maxFindings !== undefined) params.maxFindings = maxFindings;
+    return this.wsServer.sendCommand('LINT_DESIGN', params, 120000);
   }
 
   // ============================================================================

@@ -79,6 +79,98 @@
       margin-left: 4px;
     }
 
+    /* Cloud Mode toggle */
+    .cloud-section {
+      display: none;
+      width: 100%;
+    }
+
+    .cloud-section.visible {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 6px;
+    }
+
+    .cloud-toggle {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      cursor: pointer;
+      font-size: 10px;
+      color: var(--figma-color-text-secondary, rgba(255, 255, 255, 0.5));
+      user-select: none;
+      margin-top: 2px;
+    }
+
+    .cloud-toggle:hover {
+      color: var(--figma-color-text, rgba(255, 255, 255, 0.9));
+    }
+
+    .cloud-toggle .chevron {
+      display: inline-block;
+      font-size: 8px;
+      transition: transform 0.15s ease;
+    }
+
+    .cloud-toggle.expanded .chevron {
+      transform: rotate(90deg);
+    }
+
+    .cloud-input-row input {
+      width: 100%;
+      background: var(--figma-color-bg, #2c2c2c);
+      border: 1px solid var(--figma-color-border, #4a4a4a);
+      border-radius: 3px;
+      color: var(--figma-color-text, rgba(255, 255, 255, 0.9));
+      font-family: monospace;
+      font-size: 12px;
+      padding: 4px 6px;
+      text-transform: uppercase;
+      letter-spacing: 3px;
+      text-align: center;
+      box-sizing: border-box;
+    }
+
+    .cloud-input-row input::placeholder {
+      text-transform: none;
+      letter-spacing: normal;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-size: 10px;
+      color: var(--figma-color-text-secondary, rgba(255, 255, 255, 0.3));
+    }
+
+    .cloud-input-row button {
+      width: 100%;
+      background: var(--figma-color-bg-brand, #0d99ff);
+      color: #fff;
+      border: none;
+      border-radius: 3px;
+      font-size: 10px;
+      font-weight: 500;
+      padding: 5px 8px;
+      cursor: pointer;
+    }
+
+    .cloud-input-row button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+
+    .cloud-status {
+      font-size: 9px;
+      color: var(--figma-color-text-secondary, rgba(255, 255, 255, 0.5));
+      text-align: center;
+    }
+
+    .cloud-status.connected {
+      color: #18a957;
+    }
+
+    .cloud-status.error {
+      color: #f24822;
+    }
+
     /* Light theme support */
     @media (prefers-color-scheme: light) {
       body {
@@ -99,11 +191,27 @@
   </style>
 </head>
 <body>
-  <div class="bridge-status" id="status-container">
-    <div class="status-indicator loading" id="status-dot"></div>
-    <div class="status-text">
-      <span class="label">MCP</span>
-      <span class="state" id="status-state">connecting</span>
+  <div style="display: flex; flex-direction: column; align-items: center; width: 100%;">
+    <div class="bridge-status" id="status-container">
+      <div class="status-indicator loading" id="status-dot"></div>
+      <div class="status-text">
+        <span class="label">MCP</span>
+        <span class="state" id="status-state">connecting</span>
+      </div>
+    </div>
+
+    <div class="cloud-toggle" id="cloud-toggle" onclick="toggleCloudSection()">
+      <span class="chevron">▶</span> Cloud Mode
+    </div>
+
+    <div class="cloud-section" id="cloud-section">
+      <div class="cloud-input-row">
+        <input type="text" id="cloud-code" maxlength="6" placeholder="Pairing code" autocomplete="off" />
+      </div>
+      <div class="cloud-input-row">
+        <button id="cloud-btn" onclick="cloudConnect()">Connect</button>
+      </div>
+      <div class="cloud-status" id="cloud-status"></div>
     </div>
   </div>
 
@@ -406,6 +514,24 @@
         .catch(function(err) { return { success: false, error: err.message || String(err) }; });
     };
 
+    // Set image fill on nodes — decodes base64 in browser context (atob available here)
+    // then sends raw bytes to plugin where figma.createImage() is called
+    window.setImageFill = (nodeIds, imageData, scaleMode) => {
+      // Decode base64 to Uint8Array in browser context where atob() is available
+      var binaryStr = atob(imageData);
+      var bytes = new Uint8Array(binaryStr.length);
+      for (var i = 0; i < binaryStr.length; i++) {
+        bytes[i] = binaryStr.charCodeAt(i);
+      }
+      // Send as plain Array (postMessage can't always transfer typed arrays cleanly)
+      return window.sendPluginCommand('SET_IMAGE_FILL', {
+        nodeIds: Array.isArray(nodeIds) ? nodeIds : [nodeIds],
+        imageBytes: Array.from(bytes),
+        scaleMode: scaleMode || 'FILL'
+      }, 60000)
+        .catch(function(err) { return { success: false, error: err.message || String(err) }; });
+    };
+
     // Set component instance properties (TEXT, BOOLEAN, INSTANCE_SWAP, VARIANT)
     // This is the correct way to update component instances vs direct text node editing
     window.setInstanceProperties = (nodeId, properties) => {
@@ -413,6 +539,17 @@
         nodeId: nodeId,
         properties: properties
       }).catch(function(err) { return { success: false, error: err.message || String(err) }; });
+    };
+
+    // Lint design for accessibility and quality issues
+    window.lintDesign = (nodeId, rules, maxDepth, maxFindings) => {
+      var params = {};
+      if (nodeId) params.nodeId = nodeId;
+      if (rules) params.rules = rules;
+      if (maxDepth !== undefined) params.maxDepth = maxDepth;
+      if (maxFindings !== undefined) params.maxFindings = maxFindings;
+      return window.sendPluginCommand('LINT_DESIGN', params, 120000)
+        .catch(function(err) { return { success: false, error: err.message || String(err) }; });
     };
 
     // ============================================================================
@@ -469,7 +606,9 @@
         'SET_TEXT_CONTENT': function(params) { return window.setTextContent(params.nodeId, params.text, params); },
         'CREATE_CHILD_NODE': function(params) { return window.createChildNode(params.parentId, params.nodeType, params.properties); },
         'CAPTURE_SCREENSHOT': function(params) { return window.captureScreenshot(params.nodeId, params); },
+        'SET_IMAGE_FILL': function(params) { return window.setImageFill(params.nodeIds || params.nodeId, params.imageData, params.scaleMode); },
         'SET_INSTANCE_PROPERTIES': function(params) { return window.setInstanceProperties(params.nodeId, params.properties); },
+        'LINT_DESIGN': function(params) { return window.lintDesign(params.nodeId, params.rules, params.maxDepth, params.maxFindings); },
         'GET_VARIABLES_DATA': function() {
           // Return the cached variables data directly
           if (window.__figmaVariablesReady && window.__figmaVariablesData) {
@@ -552,22 +691,21 @@
        * independent WebSocket connection so every Claude instance has Figma access.
        * Falls back to retry with backoff if no servers found at all.
        */
+      // Maximum scan attempts on initial load (prevents infinite error loops).
+      // After connecting, disconnect-triggered retries have their own limit.
+      var initialScanAttempts = 0;
+      var MAX_INITIAL_SCANS = 3;
+
       function wsScanAndConnect() {
         if (isScanning) return;
         isScanning = true;
 
         var portsToTry = [];
         for (var p = WS_PORT_RANGE_START; p <= WS_PORT_RANGE_END; p++) {
-          // Skip ports we're already connected to
-          if (!isPortConnected(p)) {
-            portsToTry.push(p);
-          }
+          if (!isPortConnected(p)) portsToTry.push(p);
         }
 
-        if (portsToTry.length === 0) {
-          isScanning = false;
-          return;
-        }
+        if (portsToTry.length === 0) { isScanning = false; return; }
 
         console.log('[MCP Bridge] Scanning ports ' + WS_PORT_RANGE_START + '-' + WS_PORT_RANGE_END + ' for MCP servers...');
 
@@ -579,65 +717,44 @@
             var testWs = new WebSocket('ws://localhost:' + port);
 
             var timeout = setTimeout(function() {
-              if (testWs.readyState !== 1) {
-                testWs.close();
-              }
+              if (testWs.readyState !== 1) testWs.close();
             }, 3000);
 
             testWs.onopen = function() {
               clearTimeout(timeout);
               foundAny = true;
-
-              // Add to active connections
               activeConnections.push({ port: port, ws: testWs });
               updateCompatState();
-
               console.log('[MCP Bridge] WebSocket connected to port ' + port + ' (' + activeConnections.length + ' server(s) total)');
-
-              // Attach handlers for this connection
               attachWsHandlers(testWs, port);
-
-              // Send file identity and variables to this server
               initializeConnection(testWs, port);
-
               pending--;
               if (pending <= 0) {
                 isScanning = false;
-                if (foundAny) {
-                  wsReconnectDelay = 500;
-                  wsReconnectAttempts = 0;
-                }
+                wsReconnectDelay = 500;
+                wsReconnectAttempts = 0;
               }
             };
 
             testWs.onerror = function() {
               clearTimeout(timeout);
-              pending--;
-              if (pending <= 0) {
-                isScanning = false;
-                if (!foundAny && activeConnections.length === 0) {
-                  // No servers found at all — retry with backoff
-                  wsReconnectAttempts++;
-                  if (wsReconnectAttempts <= wsMaxReconnectAttempts) {
-                    console.log('[MCP Bridge] No MCP server found, retrying in ' + wsReconnectDelay + 'ms (attempt ' + wsReconnectAttempts + '/' + wsMaxReconnectAttempts + ')');
-                    setTimeout(wsScanAndConnect, wsReconnectDelay);
-                    wsReconnectDelay = Math.min(wsReconnectDelay * 1.5, wsMaxReconnectDelay);
-                  } else {
-                    console.log('[MCP Bridge] Max reconnect attempts reached (' + wsMaxReconnectAttempts + '). Restart the plugin to retry.');
-                  }
-                }
-              }
             };
 
             testWs.onclose = function() {
               clearTimeout(timeout);
               pending--;
-              if (pending <= 0 && !foundAny && activeConnections.length === 0) {
+              if (pending <= 0) {
                 isScanning = false;
-                wsReconnectAttempts++;
-                if (wsReconnectAttempts <= wsMaxReconnectAttempts) {
-                  setTimeout(wsScanAndConnect, wsReconnectDelay);
-                  wsReconnectDelay = Math.min(wsReconnectDelay * 1.5, wsMaxReconnectDelay);
+                // Retry with backoff if no servers found, up to MAX_INITIAL_SCANS
+                if (!foundAny && activeConnections.length === 0) {
+                  initialScanAttempts++;
+                  if (initialScanAttempts < MAX_INITIAL_SCANS) {
+                    var delay = 3000 * initialScanAttempts; // 3s, 6s
+                    console.log('[MCP Bridge] No servers found, retry ' + initialScanAttempts + '/' + MAX_INITIAL_SCANS + ' in ' + (delay/1000) + 's');
+                    setTimeout(wsScanAndConnect, delay);
+                  } else {
+                    console.log('[MCP Bridge] No MCP servers found after ' + MAX_INITIAL_SCANS + ' scans. Restart plugin to retry.');
+                  }
                 }
               }
             };
@@ -656,12 +773,7 @@
         try {
           var testWs = new WebSocket('ws://localhost:' + port);
           var timeout = setTimeout(function() {
-            if (testWs.readyState !== 1) {
-              testWs.close();
-              // Port gone — do a full rescan to find new servers
-              console.log('[MCP Bridge] Port ' + port + ' unavailable, rescanning...');
-              wsScanAndConnect();
-            }
+            if (testWs.readyState !== 1) testWs.close();
           }, 2000);
 
           testWs.onopen = function() {
@@ -675,11 +787,9 @@
 
           testWs.onerror = function() {
             clearTimeout(timeout);
-            console.log('[MCP Bridge] Port ' + port + ' unavailable, rescanning...');
-            wsScanAndConnect();
           };
         } catch (e) {
-          wsScanAndConnect();
+          // Port gone — no further scanning to avoid console spam
         }
       }
 
@@ -690,6 +800,15 @@
         activeWs.onmessage = function(event) {
           try {
             var message = JSON.parse(event.data);
+
+            // Handle server identity messages
+            if (message.type === 'SERVER_HELLO' && message.data) {
+              console.log('[MCP Bridge] Connected to server on port ' + message.data.port + ' (PID: ' + message.data.pid + ', v' + message.data.serverVersion + ')');
+              var conn = activeConnections.find(function(c) { return c.ws === activeWs; });
+              if (conn) conn.serverInfo = message.data;
+              return;
+            }
+
             if (!message.id || !message.method) {
               console.log('[MCP Bridge] WS:' + port + ': Ignoring malformed message');
               return;
@@ -719,12 +838,10 @@
         };
 
         activeWs.onclose = function(event) {
-          // Remove this connection from active list
           removeConnection(port);
           console.log('[MCP Bridge] WebSocket disconnected from port ' + port + ' (' + activeConnections.length + ' server(s) remaining)');
 
           // If replaced by same file reconnecting (e.g., plugin reloaded), stop
-          // reconnecting — the new connection is authoritative for this file.
           var wasReplaced = (event.code === 1000 && (
             event.reason === 'Replaced by new connection' ||
             event.reason === 'Replaced by same file reconnection'
@@ -734,11 +851,11 @@
             return;
           }
 
-          // Try to reconnect to this specific port
+          // Retry the specific port with limited attempts (no full rescan)
           wsReconnectAttempts++;
-          if (wsReconnectAttempts <= wsMaxReconnectAttempts) {
-            setTimeout(function() { wsReconnectPort(port); }, wsReconnectDelay);
-            wsReconnectDelay = Math.min(wsReconnectDelay * 1.5, wsMaxReconnectDelay);
+          if (wsReconnectAttempts <= 5) {
+            var delay = Math.min(1000 * wsReconnectAttempts, 5000);
+            setTimeout(function() { wsReconnectPort(port); }, delay);
           }
         };
 
@@ -796,9 +913,134 @@
         }
       };
 
-      // Start WebSocket connection via port scanning
+      // Expose functions for Cloud Mode to add connections to the same pool
+      window.__wsAddCloudConnection = function(cloudWs, label, onDisconnect) {
+        activeConnections.push({ port: label, ws: cloudWs });
+        updateCompatState();
+        attachWsHandlers(cloudWs, label);
+        // Chain cloud disconnect callback after attachWsHandlers' onclose
+        if (onDisconnect) {
+          var origOnClose = cloudWs.onclose;
+          cloudWs.onclose = function(event) {
+            if (origOnClose) origOnClose.call(cloudWs, event);
+            onDisconnect();
+          };
+        }
+        initializeConnection(cloudWs, label);
+      };
+
+      window.__wsGetActiveConnections = function() { return activeConnections; };
+
+      // Single scan on load — no periodic rescanning to avoid console spam.
+      // If no server found, retries up to MAX_INITIAL_SCANS times then stops.
+      // On disconnect, retries the specific port up to 5 times then stops.
       wsScanAndConnect();
     })();
+
+    // ============================================================================
+    // CLOUD MODE — Connect to remote relay via pairing code
+    // ============================================================================
+    var cloudWs = null;
+    var CLOUD_RELAY_HOST = 'wss://figma-console-mcp.southleft.com';
+
+    function toggleCloudSection() {
+      var section = document.getElementById('cloud-section');
+      var toggle = document.getElementById('cloud-toggle');
+      var isExpanding = !section.classList.contains('visible');
+      section.classList.toggle('visible');
+      toggle.classList.toggle('expanded');
+
+      // Resize plugin window to fit content
+      var height = isExpanding ? 130 : 50;
+      parent.postMessage({ pluginMessage: { type: 'RESIZE_UI', width: 140, height: height } }, '*');
+    }
+
+    function resetCloudUI() {
+      var statusEl = document.getElementById('cloud-status');
+      var btn = document.getElementById('cloud-btn');
+      if (statusEl) {
+        statusEl.textContent = 'Disconnected';
+        statusEl.className = 'cloud-status';
+      }
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Connect';
+        btn.onclick = cloudConnect;
+      }
+      cloudWs = null;
+    }
+
+    function cloudConnect() {
+      var codeInput = document.getElementById('cloud-code');
+      var btn = document.getElementById('cloud-btn');
+      var statusEl = document.getElementById('cloud-status');
+      var code = (codeInput.value || '').trim().toUpperCase();
+
+      if (!code || code.length < 4) {
+        statusEl.textContent = 'Enter pairing code';
+        statusEl.className = 'cloud-status error';
+        return;
+      }
+
+      btn.disabled = true;
+      statusEl.textContent = 'Connecting...';
+      statusEl.className = 'cloud-status';
+
+      // Close existing cloud connection if any
+      if (cloudWs && cloudWs.readyState <= 1) {
+        cloudWs.close();
+      }
+
+      try {
+        cloudWs = new WebSocket(CLOUD_RELAY_HOST + '/ws/pair?code=' + code);
+
+        cloudWs.onopen = function() {
+          statusEl.textContent = 'Connected to cloud relay';
+          statusEl.className = 'cloud-status connected';
+          btn.disabled = false;
+          btn.textContent = 'Disconnect';
+          btn.onclick = cloudDisconnect;
+
+          // Add to the shared connection pool (uses same handlers as localhost).
+          // Pass resetCloudUI as disconnect callback — attachWsHandlers overwrites
+          // onclose, so this callback ensures cloud UI resets on server-initiated close.
+          if (window.__wsAddCloudConnection) {
+            window.__wsAddCloudConnection(cloudWs, 'cloud', resetCloudUI);
+          }
+
+          // Persist cloud config via code.js clientStorage
+          parent.postMessage({ pluginMessage: {
+            type: 'STORE_CLOUD_CONFIG',
+            code: code
+          }}, '*');
+        };
+
+        cloudWs.onerror = function() {
+          statusEl.textContent = 'Connection failed — check code';
+          statusEl.className = 'cloud-status error';
+          btn.disabled = false;
+        };
+
+        // Note: onclose here handles pre-connection close (e.g., bad code).
+        // After onopen, attachWsHandlers overwrites this — resetCloudUI callback
+        // handles post-connection close instead.
+        cloudWs.onclose = function(event) {
+          resetCloudUI();
+        };
+      } catch (e) {
+        statusEl.textContent = 'Failed: ' + e.message;
+        statusEl.className = 'cloud-status error';
+        btn.disabled = false;
+      }
+    }
+
+    function cloudDisconnect() {
+      if (cloudWs) {
+        cloudWs.close();
+      }
+      // Reset UI immediately — don't rely on onclose (may be overwritten)
+      resetCloudUI();
+    }
 
     // ============================================================================
     // MESSAGE HANDLER - Process responses from plugin worker
@@ -948,8 +1190,14 @@
         case 'CAPTURE_SCREENSHOT_RESULT':
           handleResult('CAPTURE_SCREENSHOT', 'image');
           break;
+        case 'SET_IMAGE_FILL_RESULT':
+          handleResult('SET_IMAGE_FILL', 'imageHash');
+          break;
         case 'SET_INSTANCE_PROPERTIES_RESULT':
           handleResult('SET_INSTANCE_PROPERTIES', 'instance');
+          break;
+        case 'LINT_DESIGN_RESULT':
+          handleResult('LINT_DESIGN', 'data');
           break;
 
         // File info

@@ -5,8 +5,9 @@
  * to execute code with access to the full Figma Plugin API,
  * including variables without Enterprise access.
  *
- * Uses Puppeteer's Worker API to directly access plugin workers,
- * bypassing CDP context enumeration limitations.
+ * Uses Puppeteer's Worker API to directly access plugin workers.
+ * Note: This is a legacy connector maintained for backwards compatibility.
+ * The WebSocket Desktop Bridge plugin is the primary connection method.
  */
 
 import { Page } from 'puppeteer-core';
@@ -1504,6 +1505,48 @@ export class FigmaDesktopConnector implements IFigmaConnector {
       return result;
     } catch (error) {
       logger.error({ error, nodeId }, 'Set instance properties failed');
+      throw error;
+    }
+  }
+
+  /**
+   * Set image fill on one or more nodes (decodes base64 in browser bridge, sends bytes to plugin)
+   */
+  async setImageFill(nodeIds: string[], imageData: string, scaleMode = 'FILL'): Promise<any> {
+    logger.info({ nodeIds, scaleMode, dataLength: imageData.length }, 'Setting image fill via plugin UI');
+
+    const frame = await this.findPluginUIFrame();
+
+    try {
+      const result = await frame.evaluate(
+        `window.setImageFill(${JSON.stringify(nodeIds)}, ${JSON.stringify(imageData)}, ${JSON.stringify(scaleMode)})`
+      );
+
+      logger.info({ success: result.success, imageHash: result.imageHash }, 'Image fill set');
+      return result;
+    } catch (error) {
+      logger.error({ error, nodeIds }, 'Set image fill failed');
+      throw error;
+    }
+  }
+
+  /**
+   * Lint design for accessibility and quality issues via plugin UI
+   */
+  async lintDesign(nodeId?: string, rules?: string[], maxDepth?: number, maxFindings?: number): Promise<any> {
+    logger.info({ nodeId, rules }, 'Linting design via plugin UI');
+
+    const frame = await this.findPluginUIFrame();
+
+    try {
+      const result = await frame.evaluate(
+        `window.lintDesign(${JSON.stringify(nodeId || null)}, ${JSON.stringify(rules || null)}, ${JSON.stringify(maxDepth ?? null)}, ${JSON.stringify(maxFindings ?? null)})`
+      );
+
+      logger.info({ success: result.success }, 'Design lint complete');
+      return result;
+    } catch (error) {
+      logger.error({ error, nodeId }, 'Design lint failed');
       throw error;
     }
   }

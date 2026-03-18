@@ -4,18 +4,14 @@
  * Figma Console MCP Server - Local Mode
  *
  * Entry point for local MCP server that connects to Figma Desktop
- * via Chrome Remote Debugging Protocol (port 9222).
+ * via the WebSocket Desktop Bridge plugin.
  *
  * This implementation uses stdio transport for MCP communication,
  * suitable for local IDE integrations and development workflows.
  *
  * Requirements:
- * - Figma Desktop must be launched with: --remote-debugging-port=9222
- * - "Use Developer VM" enabled in Figma: Plugins → Development → Use Developer VM
+ * - Desktop Bridge plugin open in Figma (Plugins → Development → Figma Desktop Bridge)
  * - FIGMA_ACCESS_TOKEN environment variable for API access
- *
- * macOS launch command:
- *   open -a "Figma" --args --remote-debugging-port=9222
  */
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -23,7 +19,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { fileURLToPath } from "url";
 import { dirname, resolve } from "path";
-import { realpathSync, existsSync } from "fs";
+import { realpathSync, existsSync, readFileSync } from "fs";
 import { LocalBrowserManager } from "./browser/local.js";
 import { ConsoleMonitor } from "./core/console-monitor.js";
 import { getConfig } from "./core/config.js";
@@ -37,6 +33,7 @@ import {
 import { registerFigmaAPITools } from "./core/figma-tools.js";
 import { registerDesignCodeTools } from "./core/design-code-tools.js";
 import { registerCommentTools } from "./core/comment-tools.js";
+import { registerDesignSystemTools } from "./core/design-system-tools.js";
 import { FigmaDesktopConnector } from "./core/figma-desktop-connector.js";
 import type { IFigmaConnector } from "./core/figma-connector.js";
 import { FigmaWebSocketServer } from "./core/websocket-server.js";
@@ -49,6 +46,8 @@ import {
 	registerPortCleanup,
 	discoverActiveInstances,
 	cleanupStalePortFiles,
+	refreshPortAdvertisement,
+	HEARTBEAT_INTERVAL_MS,
 } from "./core/port-discovery.js";
 import { registerTokenBrowserApp } from "./apps/token-browser/server.js";
 import { registerDesignSystemDashboardApp } from "./apps/design-system-dashboard/server.js";
@@ -71,6 +70,8 @@ class LocalFigmaConsoleMCP {
 	private wsActualPort: number | null = null;
 	/** The preferred port requested (from env var or default) */
 	private wsPreferredPort: number = DEFAULT_WS_PORT;
+	/** Heartbeat timer that refreshes port file to prove this server is active */
+	private wsHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
 	private config = getConfig();
 
 	// In-memory cache for variables data to avoid MCP token limits
@@ -146,7 +147,7 @@ When creating or updating **multiple variables**, ALWAYS prefer batch tools over
 - **figma_batch_update_variables**: Update up to 100 variable values in one call (vs. N calls to figma_update_variable)
 - **figma_setup_design_tokens**: Create a complete token system (collection + modes + variables) atomically in one call
 
-Batch tools are 10-50x faster because they execute in a single CDP roundtrip. Use individual tools only for one-off operations.
+Batch tools are 10-50x faster because they execute in a single roundtrip. Use individual tools only for one-off operations.
 
 ### DESIGN BEST PRACTICES
 For component-specific design guidance (sizing, proportions, accessibility, etc.), query the Design Systems Assistant MCP which provides up-to-date best practices for any component type.
@@ -187,7 +188,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 
 	/**
 	 * Get or create Desktop Connector for write operations.
-	 * Tries WebSocket first (instant, no network timeout), falls back to CDP.
+	 * Returns the active WebSocket Desktop Bridge connector.
 	 */
 	private async getDesktopConnector(): Promise<IFigmaConnector> {
 		// Try WebSocket first — instant check, no network timeout delay
@@ -200,11 +201,11 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 				return this.desktopConnector;
 			} catch (wsError) {
 				const errorMsg = wsError instanceof Error ? wsError.message : String(wsError);
-				logger.debug({ error: errorMsg }, "WebSocket connector init failed, trying CDP fallback");
+				logger.debug({ error: errorMsg }, "WebSocket connector init failed, trying legacy fallback");
 			}
 		}
 
-		// CDP fallback (requires --remote-debugging-port=9222)
+		// Legacy fallback path
 		try {
 			await this.ensureInitialized();
 
@@ -217,90 +218,65 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 				const cdpConnector = new FigmaDesktopConnector(page);
 				await cdpConnector.initialize();
 				this.desktopConnector = cdpConnector;
-				logger.debug("Desktop connector initialized via CDP with fresh page reference");
+				logger.debug("Desktop connector initialized via legacy fallback with fresh page reference");
 				return this.desktopConnector;
 			}
 		} catch (cdpError) {
 			const errorMsg = cdpError instanceof Error ? cdpError.message : String(cdpError);
-			logger.debug({ error: errorMsg }, "CDP connection also unavailable");
+			logger.debug({ error: errorMsg }, "Legacy fallback connection also unavailable");
 		}
 
 		const wsPort = this.wsActualPort || this.wsPreferredPort || DEFAULT_WS_PORT;
 		throw new Error(
 			"Cannot connect to Figma Desktop.\n\n" +
-			"Option 1 (WebSocket): Open the Desktop Bridge plugin in Figma.\n" +
-			`  The plugin will connect automatically to ws://localhost:${wsPort}.\n` +
-			"  No special launch flags needed.\n\n" +
-			"Option 2 (CDP): Launch Figma with --remote-debugging-port=9222\n" +
-			"  macOS: open -a \"Figma\" --args --remote-debugging-port=9222\n" +
-			"  Windows: start figma://--remote-debugging-port=9222"
+			"Open the Desktop Bridge plugin in Figma (Plugins → Development → Figma Desktop Bridge).\n" +
+			`The plugin will connect automatically to ws://localhost:${wsPort}.\n` +
+			"No special launch flags needed."
 		);
 	}
 
 	/**
 	 * Get the current Figma file URL from the best available source.
-	 * Priority: CDP browser URL (full URL with branch/node info) → WebSocket file identity (synthesized URL).
+	 * Priority: Browser URL (full URL with branch/node info) → WebSocket file identity (synthesized URL).
 	 * The synthesized URL is compatible with extractFileKey() and extractFigmaUrlInfo().
 	 */
 	private getCurrentFileUrl(): string | null {
-		// Priority 1: CDP browser URL (full URL with branch/node info)
+		// Priority 1: Browser URL (full URL with branch/node info)
 		const browserUrl = this.browserManager?.getCurrentUrl() || null;
 		if (browserUrl) return browserUrl;
 
 		// Priority 2: Synthesize URL from WebSocket file identity
 		const wsFileInfo = this.wsServer?.getConnectedFileInfo() ?? null;
 		if (wsFileInfo?.fileKey) {
-			return `https://www.figma.com/design/${wsFileInfo.fileKey}/${encodeURIComponent(wsFileInfo.fileName || 'Untitled')}`;
+			const pageIdParam = wsFileInfo.currentPageId
+				? `?node-id=${wsFileInfo.currentPageId.replace(/:/g, '-')}`
+				: '';
+			return `https://www.figma.com/design/${wsFileInfo.fileKey}/${encodeURIComponent(wsFileInfo.fileName || 'Untitled')}${pageIdParam}`;
 		}
 
 		return null;
 	}
 
 	/**
-	 * Check if Figma Desktop is accessible via CDP or WebSocket
+	 * Check if Figma Desktop is accessible via WebSocket
 	 */
 	private async checkFigmaDesktop(): Promise<void> {
 		if (!this.config.local) {
 			throw new Error("Local mode configuration missing");
 		}
 
-		const { debugHost, debugPort } = this.config.local;
-		const browserURL = `http://${debugHost}:${debugPort}`;
-		let cdpAvailable = false;
-
-		try {
-			// Simple HTTP check to see if debug port is accessible
-			const response = await fetch(`${browserURL}/json/version`, {
-				signal: AbortSignal.timeout(3000),
-			});
-
-			if (response.ok) {
-				const versionInfo = await response.json();
-				logger.info({ versionInfo, browserURL }, "Figma Desktop is accessible via CDP");
-				cdpAvailable = true;
-			}
-		} catch {
-			logger.debug("CDP not available at startup (this is OK if using WebSocket bridge)");
-		}
-
 		// Check WebSocket availability
 		const wsAvailable = this.wsServer?.isClientConnected() ?? false;
 
-		if (cdpAvailable && wsAvailable) {
-			logger.info("Transport: Both CDP and WebSocket available (WebSocket preferred)");
-		} else if (cdpAvailable) {
-			logger.info("Transport: CDP available");
-		} else if (wsAvailable) {
+		if (wsAvailable) {
 			logger.info("Transport: WebSocket bridge connected");
 		} else {
-			// Neither available yet — log guidance but don't throw
+			// Not available yet — log guidance but don't throw
 			// The user may open the plugin later
 			logger.warn(
-				`Neither CDP nor WebSocket transport available yet.\n\n` +
-				`Option 1 (CDP): Launch Figma with --remote-debugging-port=${debugPort}\n` +
-				`  macOS: open -a "Figma" --args --remote-debugging-port=${debugPort}\n\n` +
-				`Option 2 (WebSocket): Open the Desktop Bridge plugin in Figma.\n` +
-				`  No special launch flags needed — the plugin connects automatically.`,
+				`WebSocket transport not available yet.\n\n` +
+				`Open the Desktop Bridge plugin in Figma (Plugins → Development → Figma Desktop Bridge).\n` +
+				`No special launch flags needed — the plugin connects automatically.`,
 			);
 		}
 	}
@@ -521,13 +497,13 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 			},
 			async ({ count, level, since }) => {
 				try {
-					// Try CDP console monitor first, fall back to WebSocket console buffer
+					// Try console monitor first, fall back to WebSocket console buffer
 					let logs: import("./core/types/index.js").ConsoleLogEntry[];
 					let status: ReturnType<import("./core/console-monitor.js").ConsoleMonitor["getStatus"]> | ReturnType<NonNullable<typeof this.wsServer>["getConsoleStatus"]>;
 					let source: "cdp" | "websocket" = "cdp";
 
 					if (this.consoleMonitor?.getStatus().isMonitoring) {
-						// CDP console monitor is active — use it (captures all page logs)
+						// Console monitor is active — use it (captures all page logs)
 						logs = this.consoleMonitor.getLogs({ count, level, since });
 						status = this.consoleMonitor.getStatus();
 					} else if (this.wsServer?.isClientConnected()) {
@@ -536,7 +512,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 						status = this.wsServer.getConsoleStatus();
 						source = "websocket";
 					} else {
-						// Neither available — try to initialize CDP
+						// Neither available — try to initialize
 						try {
 							await this.ensureInitialized();
 							if (this.consoleMonitor) {
@@ -547,7 +523,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 							}
 						} catch {
 							throw new Error(
-								"No console monitoring available. Either enable CDP (--remote-debugging-port=9222) or open the Desktop Bridge plugin for WebSocket-based console capture.",
+								"No console monitoring available. Open the Desktop Bridge plugin in Figma for console capture.",
 							);
 						}
 					}
@@ -563,7 +539,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 
 					if (source === "websocket") {
 						responseData.ai_instruction =
-							"Console logs captured via WebSocket Bridge (plugin sandbox only). These logs include output from the Desktop Bridge plugin's code.js context. For full-page console monitoring including Figma app internals, use CDP mode (--remote-debugging-port=9222).";
+							"Console logs captured via WebSocket Bridge (plugin sandbox only). These logs include output from the Desktop Bridge plugin's code.js context.";
 					}
 
 					if (logs.length === 0) {
@@ -605,7 +581,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 										message: "Failed to retrieve console logs.",
 										troubleshooting: [
 											"Open the Desktop Bridge plugin in Figma for WebSocket-based console capture",
-											"Or enable CDP: Relaunch Figma with --remote-debugging-port=9222",
+											"Ensure the Desktop Bridge plugin is open and connected in Figma",
 										],
 									},
 								),
@@ -651,7 +627,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 
 					if (!currentUrl) {
 						throw new Error(
-							"No Figma file open. Either provide a nodeId parameter, call figma_navigate (CDP mode), or ensure the Desktop Bridge plugin is connected (WebSocket mode).",
+							"No Figma file open. Either provide a nodeId parameter, call figma_navigate, or ensure the Desktop Bridge plugin is connected.",
 						);
 					}
 
@@ -789,7 +765,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 
 				if (!useCDP && !useWS) {
 					throw new Error(
-						"No console monitoring available. Either enable CDP (--remote-debugging-port=9222) or open the Desktop Bridge plugin for WebSocket-based console capture.",
+						"No console monitoring available. Open the Desktop Bridge plugin in Figma for console capture.",
 					);
 				}
 
@@ -833,7 +809,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 
 				if (useWS) {
 					responseData.ai_instruction =
-						"Console logs captured via WebSocket Bridge (plugin sandbox only). For full-page monitoring, use CDP mode.";
+						"Console logs captured via WebSocket Bridge (plugin sandbox only).";
 				}
 
 				return {
@@ -864,7 +840,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 					let clearedCount = 0;
 					let currentUrl: string | null = null;
 
-					// Try CDP first (full page reload)
+					// Try browser reload first
 					if (this.browserManager?.isRunning()) {
 						if (clearConsoleBefore && this.consoleMonitor) {
 							clearedCount = this.consoleMonitor.clear();
@@ -881,11 +857,11 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 						// Wait for the UI to reload and WebSocket to reconnect
 						await new Promise((resolve) => setTimeout(resolve, 3000));
 					} else {
-						// Try to initialize CDP
+						// Try to initialize browser manager
 						await this.ensureInitialized();
 						if (!this.browserManager) {
 							throw new Error(
-								"No connection available. Open the Desktop Bridge plugin in Figma or enable CDP.",
+								"No connection available. Open the Desktop Bridge plugin in Figma.",
 							);
 						}
 						if (clearConsoleBefore && this.consoleMonitor) {
@@ -932,7 +908,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 										message: "Failed to reload plugin",
 										troubleshooting: [
 											"Open the Desktop Bridge plugin in Figma for WebSocket-based reload",
-											"Or enable CDP: Relaunch Figma with --remote-debugging-port=9222",
+											"Ensure the Desktop Bridge plugin is open and connected in Figma",
 										],
 									},
 								),
@@ -947,19 +923,19 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 		// Tool 5: Clear Console
 		this.server.tool(
 			"figma_clear_console",
-			"Clear the console log buffer. In WebSocket mode, this safely clears the buffer without disrupting the connection. In CDP mode, this disrupts monitoring and requires MCP reconnect. Returns number of logs cleared.",
+			"Clear the console log buffer. Safely clears the buffer without disrupting the connection. Returns number of logs cleared.",
 			{},
 			async () => {
 				try {
 					let clearedCount = 0;
 					let transport: "cdp" | "websocket" = "cdp";
 
-					// Try WebSocket buffer first (non-disruptive), then CDP
+					// Try WebSocket buffer first (non-disruptive)
 					if (this.wsServer?.isClientConnected()) {
 						clearedCount = this.wsServer.clearConsoleLogs();
 						transport = "websocket";
 					} else {
-						// Try CDP (initialize if needed)
+						// Try browser manager (initialize if needed)
 						if (!this.consoleMonitor) {
 							await this.ensureInitialized();
 						}
@@ -967,7 +943,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 							clearedCount = this.consoleMonitor.clear();
 						} else {
 							throw new Error(
-								"No console monitoring available. Open the Desktop Bridge plugin or enable CDP.",
+								"No console monitoring available. Open the Desktop Bridge plugin in Figma.",
 							);
 						}
 					}
@@ -984,7 +960,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 							"Console buffer cleared via WebSocket. No reconnection needed — monitoring continues automatically.";
 					} else {
 						responseData.ai_instruction =
-							"⚠️ Console cleared via CDP. This may disrupt monitoring. Reconnect MCP if logs stop appearing.";
+							"Console cleared successfully.";
 					}
 
 					return {
@@ -1029,11 +1005,11 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 			},
 			async ({ url }) => {
 				try {
-					// Try CDP first (full browser navigation)
+					// Try browser navigation first
 					try {
 						await this.ensureInitialized();
 					} catch {
-						// CDP not available — check if WebSocket is connected
+						// Browser not available — check if WebSocket is connected
 						if (this.wsServer?.isClientConnected()) {
 							const fileInfo = this.wsServer.getConnectedFileInfo();
 							// Check if the requested URL points to the same file already connected via WebSocket
@@ -1129,7 +1105,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 							};
 						}
 						throw new Error(
-							"No connection available. Open the Desktop Bridge plugin in Figma or enable CDP (--remote-debugging-port=9222).",
+							"No connection available. Open the Desktop Bridge plugin in Figma.",
 						);
 					}
 
@@ -1209,7 +1185,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 										message: "Failed to navigate to Figma URL",
 										troubleshooting: [
 											"In WebSocket mode: navigate manually in Figma and ensure Desktop Bridge plugin is open",
-											"For automatic navigation: relaunch Figma with --remote-debugging-port=9222",
+											"Ensure the Desktop Bridge plugin is open in the target file",
 										],
 									},
 								),
@@ -1224,78 +1200,20 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 		// Tool 7: Get Status (with setup validation)
 		this.server.tool(
 			"figma_get_status",
-			"Check connection status to Figma Desktop. Reports which transport is active (CDP or WebSocket) and connection health. Works with both CDP (--remote-debugging-port=9222) and WebSocket (Desktop Bridge plugin) transports.",
+			"Check connection status to Figma Desktop. Reports transport status and connection health via the Desktop Bridge plugin (WebSocket transport).",
 			{},
 			async () => {
 				try {
-					// Check CDP availability (non-blocking)
-					let cdpAvailable = false;
-					let debugPortAccessible = false;
-					try {
-						const debugHost = this.config?.local?.debugHost ?? "localhost";
-						const debugPort = this.config?.local?.debugPort ?? 9222;
-						const response = await fetch(`http://${debugHost}:${debugPort}/json/version`, {
-							signal: AbortSignal.timeout(2000),
-						});
-						debugPortAccessible = response.ok;
-						cdpAvailable = debugPortAccessible;
-					} catch (e) {
-						// CDP not available
-					}
-
 					// Check WebSocket availability
 					const wsConnected = this.wsServer?.isClientConnected() ?? false;
 
-					// Try CDP initialization if available (but don't fail on error)
-					let browserRunning = this.browserManager?.isRunning() ?? false;
 					let monitorStatus = this.consoleMonitor?.getStatus() ?? null;
 					let currentUrl = this.getCurrentFileUrl();
-					if (cdpAvailable && !browserRunning) {
-						try {
-							await this.ensureInitialized();
-							browserRunning = this.browserManager?.isRunning() ?? false;
-							monitorStatus = this.consoleMonitor?.getStatus() ?? null;
-							currentUrl = this.getCurrentFileUrl();
-						} catch {
-							// CDP init failed - continue with WebSocket status
-						}
-					}
 
-					// Determine active transport (matches getDesktopConnector priority: WS first)
+					// Determine active transport
 					let activeTransport: string = "none";
 					if (wsConnected) {
 						activeTransport = "websocket";
-					} else if (cdpAvailable && browserRunning) {
-						activeTransport = "cdp";
-					}
-
-					// List available Figma pages (CDP only)
-					let availablePages: Array<{
-						url: string;
-						workerCount: number;
-						isCurrentPage: boolean;
-					}> = [];
-					if (this.browserManager && browserRunning) {
-						try {
-							const browser = (this.browserManager as any).browser;
-							if (browser) {
-								const pages = await browser.pages();
-								availablePages = pages
-									.filter((p: any) => {
-										const url = p.url();
-										return (
-											url.includes("figma.com") && !url.includes("devtools")
-										);
-									})
-									.map((p: any) => ({
-										url: p.url(),
-										workerCount: p.workers().length,
-										isCurrentPage: p.url() === currentUrl,
-									}));
-							}
-						} catch (e) {
-							logger.error({ error: e }, "Failed to list available pages");
-						}
 					}
 
 					// Get current file name — prefer cached info from WebSocket (instant, no roundtrip)
@@ -1339,11 +1257,6 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 										monitorWorkerCount: monitorStatus?.workerCount ?? 0,
 										transport: {
 											active: activeTransport,
-											cdp: {
-												available: cdpAvailable,
-												debugPortAccessible,
-												browserRunning,
-											},
 											websocket: {
 												available: wsConnected,
 												serverRunning: this.wsServer?.isStarted() ?? false,
@@ -1397,17 +1310,15 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 										},
 										setup: {
 											valid: setupValid,
-											message: activeTransport === "cdp"
-												? "✅ Connected to Figma Desktop via CDP (Chrome DevTools Protocol)"
-												: activeTransport === "websocket"
-													? this.wsActualPort !== this.wsPreferredPort
-														? `✅ Connected to Figma Desktop via WebSocket Bridge (port ${this.wsActualPort}, fallback from ${this.wsPreferredPort})`
-														: "✅ Connected to Figma Desktop via WebSocket Bridge"
-													: this.wsStartupError?.code === "EADDRINUSE"
-														? `❌ All WebSocket ports ${this.wsPreferredPort}-${this.wsPreferredPort + 9} are in use`
-														: this.wsActualPort !== null && this.wsActualPort !== this.wsPreferredPort
-														? `❌ WebSocket server running on port ${this.wsActualPort} (fallback) but no plugin connected. Re-import the Desktop Bridge plugin in Figma to enable multi-port scanning.`
-														: "❌ No connection to Figma Desktop",
+											message: activeTransport === "websocket"
+												? this.wsActualPort !== this.wsPreferredPort
+													? `✅ Connected to Figma Desktop via WebSocket Bridge (port ${this.wsActualPort}, fallback from ${this.wsPreferredPort})`
+													: "✅ Connected to Figma Desktop via WebSocket Bridge"
+												: this.wsStartupError?.code === "EADDRINUSE"
+													? `❌ All WebSocket ports ${this.wsPreferredPort}-${this.wsPreferredPort + 9} are in use`
+													: this.wsActualPort !== null && this.wsActualPort !== this.wsPreferredPort
+													? `❌ WebSocket server running on port ${this.wsActualPort} (fallback) but no plugin connected. Re-import the Desktop Bridge plugin in Figma to enable multi-port scanning.`
+													: "❌ No connection to Figma Desktop",
 											setupInstructions: !setupValid
 												? this.wsStartupError?.code === "EADDRINUSE"
 													? {
@@ -1415,8 +1326,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 														fix: "Close some of the other Claude Desktop tabs or terminal sessions running the MCP server, then restart this one.",
 													}
 													: {
-														option1_websocket: `Open the Desktop Bridge plugin in Figma (Plugins → Development → Figma Desktop Bridge). No special launch flags needed.${this.getPluginPath() ? ' Plugin manifest: ' + this.getPluginPath() : ''}`,
-														option2_cdp: 'Launch Figma with: open -a "Figma" --args --remote-debugging-port=9222',
+														instructions: `Open the Desktop Bridge plugin in Figma (Plugins → Development → Figma Desktop Bridge). No special launch flags needed.${this.getPluginPath() ? ' Plugin manifest: ' + this.getPluginPath() : ''}`,
 													}
 												: undefined,
 											ai_instruction: !setupValid
@@ -1424,20 +1334,12 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 													? `All WebSocket ports in range ${this.wsPreferredPort}-${this.wsPreferredPort + 9} are in use — most likely multiple Claude Desktop tabs or terminal sessions are running the Figma Console MCP server. Ask the user to close some sessions and restart.`
 													: this.wsActualPort !== null && this.wsActualPort !== this.wsPreferredPort
 														? `Server is running on fallback port ${this.wsActualPort} (port ${this.wsPreferredPort} was taken by another instance). The Desktop Bridge plugin is not connected — most likely because the plugin has old code that only scans port ${this.wsPreferredPort}. TELL THE USER: Re-import the Desktop Bridge plugin in Figma (Plugins → Development → Import plugin from manifest) to update it with multi-port scanning support. This is a one-time step.${this.getPluginPath() ? ' The manifest file is at: ' + this.getPluginPath() : ''}`
-														: `No connection to Figma Desktop. The easiest option is to open the Desktop Bridge plugin in Figma. Alternatively, relaunch Figma with --remote-debugging-port=9222 for CDP.${this.getPluginPath() ? ' Plugin manifest: ' + this.getPluginPath() : ''}`
+														: `No connection to Figma Desktop. Open the Desktop Bridge plugin in Figma to connect.${this.getPluginPath() ? ' Plugin manifest: ' + this.getPluginPath() : ''}`
 												: activeTransport === "websocket"
-													? `Connected via WebSocket Bridge to "${currentFileName || "unknown file"}" on port ${this.wsActualPort}. All design tools and console monitoring tools are available. Console logs are captured from the plugin sandbox (code.js). For full-page console monitoring including Figma app internals, add CDP (--remote-debugging-port=9222). IMPORTANT: Always verify the file name before destructive operations when multiple files have the plugin open.`
-													: availablePages.length > 1
-														? `Multiple Figma pages detected. Current page has ${monitorStatus?.workerCount || 0} workers.`
-														: "All tools are ready to use.",
+													? `Connected via WebSocket Bridge to "${currentFileName || "unknown file"}" on port ${this.wsActualPort}. All design tools and console monitoring tools are available. Console logs are captured from the plugin sandbox (code.js). IMPORTANT: Always verify the file name before destructive operations when multiple files have the plugin open.`
+													: "All tools are ready to use.",
 										},
 										pluginPath: this.getPluginPath() || undefined,
-										availablePages:
-											availablePages.length > 0 ? availablePages : undefined,
-										browser: {
-											running: browserRunning,
-											currentUrl,
-										},
 										consoleMonitor: monitorStatus,
 										initialized: setupValid,
 										timestamp: Date.now(),
@@ -1473,7 +1375,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 		// Tool: Force reconnect to Figma Desktop
 		this.server.tool(
 			"figma_reconnect",
-			"Force a complete reconnection to Figma Desktop. Works with both CDP and WebSocket transports. Use when connection seems stale or after switching files.",
+			"Force a complete reconnection to Figma Desktop. Use when connection seems stale or after switching files.",
 			{},
 			async () => {
 				try {
@@ -1484,7 +1386,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 					let currentUrl: string | null = null;
 					let fileName: string | null = null;
 
-					// Try CDP reconnection if browser manager exists
+					// Try browser manager reconnection if it exists
 					if (this.browserManager) {
 						try {
 							await this.browserManager.forceReconnect();
@@ -1497,13 +1399,13 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 							}
 
 							currentUrl = this.getCurrentFileUrl();
-							transport = "cdp";
-						} catch (cdpError) {
-							logger.debug({ error: cdpError }, "CDP reconnection failed, checking WebSocket");
+							transport = "websocket";
+						} catch (reconnectError) {
+							logger.debug({ error: reconnectError }, "Browser reconnection failed, checking WebSocket");
 						}
 					}
 
-					// If CDP didn't work, check WebSocket
+					// If browser reconnect didn't work, check WebSocket
 					if (transport === "none" && this.wsServer?.isClientConnected()) {
 						transport = "websocket";
 					}
@@ -1511,8 +1413,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 					if (transport === "none") {
 						throw new Error(
 							"Cannot connect to Figma Desktop.\n\n" +
-							"Option 1 (WebSocket): Open the Desktop Bridge plugin in Figma.\n" +
-							"Option 2 (CDP): Launch Figma with --remote-debugging-port=9222"
+							"Open the Desktop Bridge plugin in Figma (Plugins → Development → Figma Desktop Bridge)."
 						);
 					}
 
@@ -1562,7 +1463,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 										error:
 											error instanceof Error ? error.message : String(error),
 										message: "Failed to reconnect to Figma Desktop",
-										hint: "Open the Desktop Bridge plugin in Figma, or launch Figma with --remote-debugging-port=9222",
+										hint: "Open the Desktop Bridge plugin in Figma",
 									},
 								),
 							},
@@ -1773,7 +1674,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 			async () => {
 				try {
 					if (!this.wsServer?.isClientConnected()) {
-						// Fall back to CDP if available
+						// Fall back to browser manager if available
 						if (this.browserManager) {
 							try {
 								await this.ensureInitialized();
@@ -1782,14 +1683,14 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 									content: [{
 										type: "text",
 										text: JSON.stringify({
-											transport: "cdp",
+											transport: "browser",
 											files: currentUrl ? [{ url: currentUrl, isActive: true }] : [],
-											message: "Using CDP transport. WebSocket not connected. Open the Desktop Bridge plugin for multi-file support.",
+											message: "WebSocket not connected. Open the Desktop Bridge plugin for multi-file support.",
 										}),
 									}],
 								};
 							} catch {
-								// CDP also unavailable
+								// Browser also unavailable
 							}
 						}
 
@@ -2496,7 +2397,7 @@ If Design Systems Assistant MCP is not available, install it from: https://githu
 		// ============================================================================
 		// BATCH OPERATIONS (Performance-Optimized)
 		// ============================================================================
-		// Execute multiple variable operations in a single CDP call,
+		// Execute multiple variable operations in a single roundtrip,
 		// reducing per-operation overhead from ~60-170ms to near-zero.
 		// Use these instead of calling individual tools repeatedly.
 
@@ -3317,7 +3218,11 @@ return {
 		// Tool 2: Search Components (~3000 tokens response max, paginated)
 		this.server.tool(
 			"figma_search_components",
-			"Search for components by name, category, or description. Returns paginated results with component keys for instantiation. Automatically loads the design system cache if needed.",
+			`Search for components by name, category, or description. Returns paginated results with component keys for instantiation. Automatically loads the design system cache if needed.
+
+**NEW: Cross-file library search!** Pass a libraryFileKey or libraryFileUrl to search for components in a published shared library (different file). This uses the REST API and requires FIGMA_ACCESS_TOKEN.
+
+Without libraryFileKey/libraryFileUrl, searches the currently open file (local components via Plugin API).`,
 			{
 				query: z
 					.string()
@@ -3328,6 +3233,18 @@ return {
 					.string()
 					.optional()
 					.describe("Filter by category (e.g., 'Button', 'Input', 'Card')"),
+				libraryFileKey: z
+					.string()
+					.optional()
+					.describe(
+						"File key of a published library to search in (for cross-file library access). Overrides local search.",
+					),
+				libraryFileUrl: z
+					.string()
+					.optional()
+					.describe(
+						"URL of a published library file to search in (e.g., https://www.figma.com/design/abc123/...). Alternative to libraryFileKey.",
+					),
 				limit: z
 					.number()
 					.optional()
@@ -3339,8 +3256,151 @@ return {
 					.default(0)
 					.describe("Offset for pagination"),
 			},
-			async ({ query, category, limit, offset }) => {
+			async ({ query, category, libraryFileKey, libraryFileUrl, limit, offset }) => {
 				try {
+					// Determine if this is a library search or local search
+					let resolvedLibraryKey = libraryFileKey;
+					if (!resolvedLibraryKey && libraryFileUrl) {
+						const { extractFileKey } = await import(
+							"./core/figma-api.js"
+						);
+						resolvedLibraryKey = extractFileKey(libraryFileUrl) ?? undefined;
+					}
+
+					// LIBRARY SEARCH PATH: Use REST API for cross-file access
+					if (resolvedLibraryKey) {
+						const api = await this.getFigmaAPI();
+						const [componentsResponse, componentSetsResponse] =
+							await Promise.all([
+								api.getComponents(resolvedLibraryKey).catch((err: Error) => {
+									logger.warn(
+										{ error: err },
+										"Failed to fetch components from library",
+									);
+									return { meta: { components: [] } };
+								}),
+								api
+									.getComponentSets(resolvedLibraryKey)
+									.catch((err: Error) => {
+										logger.warn(
+											{ error: err },
+											"Failed to fetch component sets from library",
+										);
+										return { meta: { component_sets: [] } };
+									}),
+							]);
+
+						const rawComponents =
+							componentsResponse?.meta?.components || [];
+						const rawComponentSets =
+							componentSetsResponse?.meta?.component_sets || [];
+
+						// Build combined results — component sets + standalone components
+						const componentSetNodeIds = new Set(
+							rawComponentSets.map((cs: any) => cs.node_id),
+						);
+
+						let results: any[] = [];
+
+						// Add component sets with their variant info
+						// NOTE: REST API returns containingComponentSet as an object { name, nodeId }
+						// not a boolean. Match via containingComponentSet.nodeId or component_set_id.
+						for (const cs of rawComponentSets) {
+							const variants = rawComponents.filter((c: any) => {
+								const ccs = c.containing_frame?.containingComponentSet;
+								// Match via containingComponentSet object (preferred)
+								if (ccs && typeof ccs === "object" && ccs.nodeId === cs.node_id) return true;
+								// Fallback: match via containing_frame.nodeId (some API versions)
+								if (ccs && c.containing_frame?.nodeId === cs.node_id) return true;
+								// Fallback: match via component_set_id field
+								if (c.component_set_id === cs.node_id) return true;
+								return false;
+							});
+							results.push({
+								name: cs.name,
+								key: cs.key,
+								nodeId: cs.node_id,
+								description: cs.description || undefined,
+								type: "COMPONENT_SET",
+								variantCount: variants.length,
+								variants: variants.slice(0, 5).map((v: any) => ({
+									name: v.name,
+									key: v.key,
+								})),
+								source: "library",
+							});
+						}
+
+						// Add standalone components (not part of a set)
+						for (const c of rawComponents) {
+							const ccs = c.containing_frame?.containingComponentSet;
+							const isVariant = ccs || c.component_set_id;
+							if (!isVariant) {
+								results.push({
+									name: c.name,
+									key: c.key,
+									nodeId: c.node_id,
+									description: c.description || undefined,
+									type: "COMPONENT",
+									source: "library",
+								});
+							}
+						}
+
+						// Apply search filter
+						if (query) {
+							const queryLower = query.toLowerCase();
+							results = results.filter(
+								(item) =>
+									item.name.toLowerCase().includes(queryLower) ||
+									item.description?.toLowerCase().includes(queryLower),
+							);
+						}
+
+						if (category) {
+							const catLower = category.toLowerCase();
+							results = results.filter(
+								(item) =>
+									item.name.toLowerCase().includes(catLower) ||
+									item.description?.toLowerCase().includes(catLower),
+							);
+						}
+
+						// Sort and paginate
+						results.sort((a: any, b: any) => a.name.localeCompare(b.name));
+						const effectiveLimit = Math.min(limit || 10, 25);
+						const effectiveOffset = offset || 0;
+						const total = results.length;
+						const paginatedResults = results.slice(
+							effectiveOffset,
+							effectiveOffset + effectiveLimit,
+						);
+
+						return {
+							content: [
+								{
+									type: "text",
+									text: JSON.stringify({
+										success: true,
+										source: "library",
+										libraryFileKey: resolvedLibraryKey,
+										query: query || "(all)",
+										category: category || "(all)",
+										results: paginatedResults,
+										pagination: {
+											offset: effectiveOffset,
+											limit: effectiveLimit,
+											total,
+											hasMore: effectiveOffset + effectiveLimit < total,
+										},
+										hint: "Use figma_instantiate_component with the componentKey to place library components in your current file.",
+									}),
+								},
+							],
+						};
+					}
+
+					// LOCAL SEARCH PATH: Use cached design system manifest (existing behavior)
 					const { searchComponents } = await import(
 						"./core/design-system-manifest.js"
 					);
@@ -3356,6 +3416,7 @@ return {
 										{
 											error:
 												"Could not load design system data. Make sure the Desktop Bridge plugin is running.",
+											hint: "If you're trying to search a published library from another file, pass the libraryFileKey or libraryFileUrl parameter.",
 										},
 									),
 								},
@@ -3378,6 +3439,7 @@ return {
 								text: JSON.stringify(
 									{
 										success: true,
+										source: "local",
 										query: query || "(all)",
 										category: category || "(all)",
 										results: results.results,
@@ -3389,7 +3451,7 @@ return {
 										},
 										hint: results.hasMore
 											? `Use offset=${(offset || 0) + effectiveLimit} to get more results.`
-											: "Use figma_get_component_details with a component key for full details.",
+											: "Use figma_get_component_details with a component key for full details. To search a published library, pass libraryFileKey.",
 									},
 								),
 							},
@@ -3674,10 +3736,10 @@ return {
 		// Tool 5: Instantiate Component
 		this.server.tool(
 			"figma_instantiate_component",
-			`Create an instance of a component from the design system.
+			`Create an instance of a component from the design system — works with BOTH local and published library components.
 
-**CRITICAL: Always pass BOTH componentKey AND nodeId together!**
-Search results return both identifiers. Pass both so the tool can automatically fall back to nodeId if the component isn't published to a library. Most local/unpublished components require nodeId.
+**For local components:** Pass BOTH componentKey AND nodeId together. Most local/unpublished components require nodeId.
+**For library components:** Pass just the componentKey from figma_get_library_components or figma_search_components (with libraryFileKey). The component will be imported from the published library automatically.
 
 **IMPORTANT: Always re-search before instantiating!**
 NodeIds are session-specific and may be stale from previous conversations. ALWAYS search for components at the start of each design session to get current, valid identifiers.
@@ -3778,6 +3840,315 @@ After instantiating components, use figma_take_screenshot to verify the result l
 										hint: "Make sure the component key is correct and the Desktop Bridge plugin is running",
 									},
 								),
+							},
+						],
+						isError: true,
+					};
+				}
+			},
+		);
+
+		// ============================================================================
+		// Tool 6: Get Library Components (Cross-file published library access)
+		// ============================================================================
+		this.server.tool(
+			"figma_get_library_components",
+			`Discover published components from a shared/team library file.
+
+**USE THIS when you need to use components from a published design system library** (a different file than the one currently open). This bridges the gap between library discovery and instantiation.
+
+**WORKFLOW:**
+1. Call this tool with the library file's URL or file key
+2. Browse the returned components (with keys, names, variants)
+3. Use figma_instantiate_component with the componentKey to place them in the current file
+
+**NOTE:** Requires FIGMA_ACCESS_TOKEN to be set (uses the Figma REST API to read the library file).`,
+			{
+				libraryFileUrl: z
+					.string()
+					.optional()
+					.describe(
+						"The URL of the library file (e.g., https://www.figma.com/design/abc123/My-Design-System). Either this or libraryFileKey is required.",
+					),
+				libraryFileKey: z
+					.string()
+					.optional()
+					.describe(
+						"The file key of the library file (e.g., 'abc123'). Either this or libraryFileUrl is required.",
+					),
+				query: z
+					.string()
+					.optional()
+					.describe(
+						"Search query to filter components by name (e.g., 'Button', 'Card'). Leave empty to get all components.",
+					),
+				limit: z
+					.number()
+					.optional()
+					.default(25)
+					.describe("Maximum results to return (default: 25, max: 100)"),
+				offset: z
+					.number()
+					.optional()
+					.default(0)
+					.describe("Offset for pagination"),
+				includeVariants: z
+					.boolean()
+					.optional()
+					.default(false)
+					.describe(
+						"Include individual variant components (default: false, only returns component sets)",
+					),
+			},
+			async ({
+				libraryFileUrl,
+				libraryFileKey,
+				query,
+				limit,
+				offset,
+				includeVariants,
+			}) => {
+				try {
+					// Resolve file key from URL or direct key
+					let fileKey = libraryFileKey;
+					if (!fileKey && libraryFileUrl) {
+						const { extractFileKey } = await import(
+							"./core/figma-api.js"
+						);
+						fileKey = extractFileKey(libraryFileUrl) ?? undefined;
+						if (!fileKey) {
+							return {
+								content: [
+									{
+										type: "text",
+										text: JSON.stringify({
+											error:
+												"Could not extract file key from URL. Please provide a valid Figma file URL or use libraryFileKey directly.",
+											example:
+												"https://www.figma.com/design/abc123/My-Design-System",
+										}),
+									},
+								],
+								isError: true,
+							};
+						}
+					}
+
+					if (!fileKey) {
+						return {
+							content: [
+								{
+									type: "text",
+									text: JSON.stringify({
+										error:
+											"Either libraryFileUrl or libraryFileKey is required.",
+										hint: "Provide the URL of your design system file, e.g., https://www.figma.com/design/abc123/My-Design-System",
+									}),
+								},
+							],
+							isError: true,
+						};
+					}
+
+					// Use REST API to get published components from the library file
+					const api = await this.getFigmaAPI();
+
+					// Fetch both components and component sets in parallel
+					const [componentsResponse, componentSetsResponse] =
+						await Promise.all([
+							api.getComponents(fileKey).catch((err: Error) => {
+								logger.warn(
+									{ error: err },
+									"Failed to fetch components from library",
+								);
+								return { meta: { components: [] } };
+							}),
+							api.getComponentSets(fileKey).catch((err: Error) => {
+								logger.warn(
+									{ error: err },
+									"Failed to fetch component sets from library",
+								);
+								return { meta: { component_sets: [] } };
+							}),
+						]);
+
+					const rawComponents =
+						componentsResponse?.meta?.components || [];
+					const rawComponentSets =
+						componentSetsResponse?.meta?.component_sets || [];
+
+					// Helper: check if a component belongs to a given component set
+					// REST API returns containingComponentSet as an object { name, nodeId }
+					const isVariantOf = (c: any, csNodeId: string): boolean => {
+						const ccs = c.containing_frame?.containingComponentSet;
+						if (ccs && typeof ccs === "object" && ccs.nodeId === csNodeId) return true;
+						if (ccs && c.containing_frame?.nodeId === csNodeId) return true;
+						if (c.component_set_id === csNodeId) return true;
+						return false;
+					};
+					const isVariant = (c: any): boolean => {
+						return !!(c.containing_frame?.containingComponentSet || c.component_set_id);
+					};
+					const getParentSetName = (c: any): string | undefined => {
+						const ccs = c.containing_frame?.containingComponentSet;
+						if (ccs && typeof ccs === "object" && ccs.name) return ccs.name;
+						return c.containing_frame?.name || c.component_set_name || undefined;
+					};
+
+					// Process component sets (groups of variants)
+					const componentSets = rawComponentSets.map((cs: any) => {
+						const variants = rawComponents.filter((c: any) => isVariantOf(c, cs.node_id));
+
+						return {
+							name: cs.name,
+							key: cs.key,
+							nodeId: cs.node_id,
+							description: cs.description || undefined,
+							type: "COMPONENT_SET" as const,
+							variantCount: variants.length,
+							variants: variants.map((v: any) => ({
+								name: v.name,
+								key: v.key,
+								nodeId: v.node_id,
+							})),
+						};
+					});
+
+					// Process standalone components (not part of a set)
+					const standaloneComponents = rawComponents
+						.filter((c: any) => !isVariant(c))
+						.map((c: any) => ({
+							name: c.name,
+							key: c.key,
+							nodeId: c.node_id,
+							description: c.description || undefined,
+							type: "COMPONENT" as const,
+						}));
+
+					// Combine results
+					let allResults: any[] = [
+						...componentSets,
+						...standaloneComponents,
+					];
+
+					// Include individual variants if requested
+					if (includeVariants) {
+						const variantComponents = rawComponents
+							.filter((c: any) => isVariant(c))
+							.map((c: any) => ({
+								name: c.name,
+								key: c.key,
+								nodeId: c.node_id,
+								description: c.description || undefined,
+								type: "VARIANT" as const,
+								parentSetName: getParentSetName(c),
+							}));
+						allResults = [...allResults, ...variantComponents];
+					}
+
+					// Apply search filter
+					if (query) {
+						const queryLower = query.toLowerCase();
+						allResults = allResults.filter(
+							(item) =>
+								item.name
+									.toLowerCase()
+									.includes(queryLower) ||
+								item.description
+									?.toLowerCase()
+									.includes(queryLower),
+						);
+					}
+
+					// Sort by name for consistent results
+					allResults.sort((a, b) => a.name.localeCompare(b.name));
+
+					// Apply pagination
+					const effectiveLimit = Math.min(limit || 25, 100);
+					const effectiveOffset = offset || 0;
+					const total = allResults.length;
+					const paginatedResults = allResults.slice(
+						effectiveOffset,
+						effectiveOffset + effectiveLimit,
+					);
+					const hasMore =
+						effectiveOffset + effectiveLimit < total;
+
+					return {
+						content: [
+							{
+								type: "text",
+								text: JSON.stringify({
+									success: true,
+									libraryFileKey: fileKey,
+									query: query || "(all)",
+									summary: {
+										totalComponentSets:
+											componentSets.length,
+										totalStandaloneComponents:
+											standaloneComponents.length,
+										totalComponents: rawComponents.length,
+									},
+									results: paginatedResults,
+									pagination: {
+										offset: effectiveOffset,
+										limit: effectiveLimit,
+										total,
+										hasMore,
+									},
+									usage: {
+										instantiate: `To use a component: call figma_instantiate_component with the componentKey from results above.`,
+										example: paginatedResults[0]
+											? `figma_instantiate_component({ componentKey: "${paginatedResults[0].key}" })`
+											: undefined,
+										note: "Components will be imported from the published library into the current file automatically.",
+									},
+								}),
+							},
+						],
+					};
+				} catch (error) {
+					const errorMessage =
+						error instanceof Error ? error.message : String(error);
+					logger.error(
+						{ error },
+						"Failed to get library components",
+					);
+
+					// Provide helpful guidance based on error type
+					let hint =
+						"Make sure FIGMA_ACCESS_TOKEN is set and the library file key is correct.";
+					if (errorMessage.includes("FIGMA_ACCESS_TOKEN")) {
+						hint =
+							"Set FIGMA_ACCESS_TOKEN environment variable with your Figma personal access token. Get one at: https://www.figma.com/developers/api#access-tokens";
+					} else if (
+						errorMessage.includes("403") ||
+						errorMessage.includes("Forbidden")
+					) {
+						hint =
+							"Access denied. Make sure your Figma token has access to this file and the file's library is published.";
+					} else if (
+						errorMessage.includes("404") ||
+						errorMessage.includes("Not found")
+					) {
+						hint =
+							"File not found. Check the file URL/key and make sure the file exists and you have access to it.";
+					} else if (
+						errorMessage.includes("429") ||
+						errorMessage.includes("Rate")
+					) {
+						hint =
+							"Rate limited by Figma API. Wait a moment and try again, or reduce the number of requests.";
+					}
+
+					return {
+						content: [
+							{
+								type: "text",
+								text: JSON.stringify({
+									error: errorMessage,
+									hint,
+								}),
 							},
 						],
 						isError: true,
@@ -4243,6 +4614,65 @@ After instantiating components, use figma_take_screenshot to verify the result l
 											error instanceof Error ? error.message : String(error),
 									},
 								),
+							},
+						],
+						isError: true,
+					};
+				}
+			},
+		);
+
+		// Tool: Set Image Fill on nodes
+		this.server.tool(
+			"figma_set_image_fill",
+			"Set an image fill on one or more Figma nodes. The imageData parameter accepts EITHER a base64-encoded " +
+			"image string (JPEG/PNG) OR an absolute file path starting with / (e.g. /tmp/photo.jpg). " +
+			"When a file path is provided, the server reads the image from disk — this is preferred for large " +
+			"images since it avoids parameter truncation. The image is decoded in the browser bridge and passed " +
+			"as raw bytes to the Figma plugin. Requires Desktop Bridge plugin.",
+			{
+				nodeIds: z.array(z.string()).describe("Array of node IDs to apply the image fill to"),
+				imageData: z.string().describe("Base64-encoded image data OR an absolute file path (starting with /) to a JPEG/PNG file on disk"),
+				scaleMode: z.enum(["FILL", "FIT", "CROP", "TILE"]).optional().describe("How the image fills the node (default: FILL)"),
+			},
+			async ({ nodeIds, imageData, scaleMode }) => {
+				try {
+					// If imageData looks like a file path, read from disk (avoids truncation)
+					let resolvedImageData = imageData;
+					if (imageData.startsWith('/') && existsSync(imageData)) {
+						const imageBuffer = readFileSync(imageData);
+						resolvedImageData = imageBuffer.toString('base64');
+						logger.info({ imagePath: imageData, bytes: imageBuffer.length }, 'Read image from disk');
+					}
+					const connector = await this.getDesktopConnector();
+					const result = await connector.setImageFill(nodeIds, resolvedImageData, scaleMode || "FILL");
+
+					if (!result.success) {
+						throw new Error(result.error || "Failed to set image fill");
+					}
+
+					return {
+						content: [
+							{
+								type: "text",
+								text: JSON.stringify({
+									success: true,
+									message: `Image fill applied to ${result.updatedCount || 0} node(s)`,
+									imageHash: result.imageHash,
+									nodes: result.nodes,
+								}),
+							},
+						],
+					};
+				} catch (error) {
+					logger.error({ error }, "Failed to set image fill");
+					return {
+						content: [
+							{
+								type: "text",
+								text: JSON.stringify({
+									error: error instanceof Error ? error.message : String(error),
+								}),
 							},
 						],
 						isError: true,
@@ -5134,6 +5564,60 @@ return {
 			},
 		);
 
+		// Tool: Lint Design for accessibility and quality issues
+		this.server.tool(
+			"figma_lint_design",
+			"Run accessibility (WCAG) and design quality checks on the current page or a specific node tree. " +
+			"Checks color contrast ratios, text sizing, touch targets, hardcoded values, detached components, " +
+			"naming conventions, and layout quality. Returns categorized findings with severity levels. " +
+			"Use natural language like 'check my design for accessibility issues' or 'lint this page'. " +
+			"Requires Desktop Bridge plugin.",
+			{
+				nodeId: z.string().optional().describe("Node ID to lint (defaults to current page)"),
+				rules: z.array(z.string()).optional().describe("Rule filter: ['all'] (default), ['wcag'], ['design-system'], ['layout'], or specific rule IDs like ['wcag-contrast', 'detached-component']"),
+				maxDepth: z.number().optional().describe("Maximum tree depth to traverse (default: 10)"),
+				maxFindings: z.number().optional().describe("Maximum findings before stopping (default: 100)"),
+			},
+			async ({ nodeId, rules, maxDepth, maxFindings }) => {
+				try {
+					const connector = await this.getDesktopConnector();
+					const result = await connector.lintDesign(
+						nodeId,
+						rules || ['all'],
+						maxDepth || 10,
+						maxFindings || 100,
+					);
+
+					if (!result.success) {
+						throw new Error(result.error || "Lint failed");
+					}
+
+					return {
+						content: [
+							{
+								type: "text",
+								text: JSON.stringify(result.data || result, null, 2),
+							},
+						],
+					};
+				} catch (error) {
+					logger.error({ error }, "Failed to lint design");
+					return {
+						content: [
+							{
+								type: "text",
+								text: JSON.stringify({
+									error: error instanceof Error ? error.message : String(error),
+									hint: "Make sure the Desktop Bridge plugin is running in your Figma file.",
+								}),
+							},
+						],
+						isError: true,
+					};
+				}
+			},
+		);
+
 		// Register Figma API tools (Tools 8-11)
 		registerFigmaAPITools(
 			this.server,
@@ -5153,6 +5637,8 @@ return {
 			() => this.getFigmaAPI(),
 			() => this.getCurrentFileUrl(),
 			this.variablesCache,
+			undefined, // options
+			() => this.getDesktopConnector(), // Desktop Bridge for description fallback
 		);
 
 		// Register Comment tools
@@ -5162,13 +5648,21 @@ return {
 			() => this.getCurrentFileUrl(),
 		);
 
+		// Register Design System Kit tool
+		registerDesignSystemTools(
+			this.server,
+			() => this.getFigmaAPI(),
+			() => this.getCurrentFileUrl(),
+			this.variablesCache,
+		);
+
 		// MCP Apps - gated behind ENABLE_MCP_APPS env var
 		if (process.env.ENABLE_MCP_APPS === "true") {
 			registerTokenBrowserApp(this.server, async (fileUrl?: string) => {
 				const url = fileUrl || this.getCurrentFileUrl();
 				if (!url) {
 					throw new Error(
-						"No Figma file URL available. Either pass a fileUrl, call figma_navigate (CDP mode), or ensure the Desktop Bridge plugin is connected (WebSocket mode).",
+						"No Figma file URL available. Either pass a fileUrl, call figma_navigate, or ensure the Desktop Bridge plugin is connected.",
 					);
 				}
 
@@ -5229,7 +5723,7 @@ return {
 					};
 				}
 
-				// Priority 1: Try Desktop Bridge via transport-agnostic connector (WebSocket or CDP)
+				// Priority 1: Try Desktop Bridge via transport-agnostic connector
 				try {
 					const connector = await this.getDesktopConnector();
 					const desktopResult =
@@ -5293,7 +5787,7 @@ return {
 					const url = fileUrl || this.getCurrentFileUrl();
 					if (!url) {
 						throw new Error(
-							"No Figma file URL available. Either pass a fileUrl, call figma_navigate (CDP mode), or ensure the Desktop Bridge plugin is connected (WebSocket mode).",
+							"No Figma file URL available. Either pass a fileUrl, call figma_navigate, or ensure the Desktop Bridge plugin is connected.",
 						);
 					}
 
@@ -5332,7 +5826,7 @@ return {
 						variablesAvailable = variables.length > 0;
 					}
 
-					// 2. Try Desktop Bridge via transport-agnostic connector (WebSocket or CDP)
+					// 2. Try Desktop Bridge via transport-agnostic connector
 					if (variables.length === 0) {
 						desktopBridgeAttempted = true;
 						try {
@@ -5559,6 +6053,12 @@ return {
 					advertisePort(boundPort, wsHost);
 					registerPortCleanup(boundPort);
 
+					// Start heartbeat — periodically refresh the port file to prove this server is active.
+					// Other instances use this to detect zombie processes on startup.
+					const heartbeatPort = boundPort;
+					this.wsHeartbeatTimer = setInterval(() => refreshPortAdvertisement(heartbeatPort), HEARTBEAT_INTERVAL_MS);
+					this.wsHeartbeatTimer.unref(); // Don't prevent process exit
+
 					break;
 				} catch (wsError) {
 					const errorMsg = wsError instanceof Error ? wsError.message : String(wsError);
@@ -5661,6 +6161,12 @@ return {
 		logger.info("Shutting down MCP server...");
 
 		try {
+			// Stop heartbeat timer
+			if (this.wsHeartbeatTimer) {
+				clearInterval(this.wsHeartbeatTimer);
+				this.wsHeartbeatTimer = null;
+			}
+
 			// Clean up port advertisement before stopping the server
 			if (this.wsActualPort) {
 				unadvertisePort(this.wsActualPort);
@@ -5715,6 +6221,19 @@ const currentFile = fileURLToPath(import.meta.url);
 const entryFile = process.argv[1] ? realpathSync(resolve(process.argv[1])) : "";
 
 if (currentFile === entryFile) {
+	// Handle --print-path: print the Desktop Bridge manifest path and exit
+	if (process.argv.includes("--print-path")) {
+		const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+		const manifestPath = resolve(packageRoot, "figma-desktop-bridge", "manifest.json");
+		if (existsSync(manifestPath)) {
+			console.log(manifestPath);
+			process.exit(0);
+		} else {
+			console.error("figma-desktop-bridge/manifest.json not found at:", manifestPath);
+			process.exit(1);
+		}
+	}
+
 	main().catch((error) => {
 		console.error("Fatal error:", error);
 		process.exit(1);

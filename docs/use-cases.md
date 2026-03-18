@@ -14,8 +14,7 @@ This guide shows real-world scenarios for using Figma Console MCP in your workfl
 **Your situation:** You're developing a Figma plugin and want to see console output.
 
 **One-time setup:** Connect to Figma Desktop using one of these methods:
-- **Recommended:** Install the Desktop Bridge Plugin (Plugins → Development → Import from manifest) and run it in your file
-- **Alternative:** Quit Figma and relaunch with `--remote-debugging-port=9222` (`open -a "Figma" --args --remote-debugging-port=9222` on macOS)
+- Install the Desktop Bridge Plugin (Plugins → Development → Import from manifest) and run it in your file
 
 Then open your design file and run your plugin.
 
@@ -105,6 +104,31 @@ Then run your plugin in Figma Desktop, and say:
 ---
 
 ## 🎨 Design System Extraction
+
+### Scenario 4b: Extract Full Design System for AI Code Generation
+
+**Your situation:** You want to feed your design system to an AI code generator (Lovable, v0, Replit, Cursor) so it builds with your actual tokens, components, and styles instead of generic defaults.
+
+**What to say:**
+
+```
+"Use figma_get_design_system_kit to extract my full design system from file key abc123, then use those tokens and component specs to build a signup page"
+```
+
+**What happens:**
+1. AI calls `figma_get_design_system_kit` — gets tokens, components, and styles in one call
+2. Receives visual specs (exact colors, padding, typography, layout) for each component
+3. Uses actual token values (light/dark modes) instead of hardcoded values
+4. Builds the page using your real design system variables
+
+**Variations:**
+- "Extract only my tokens and styles" → `include: ["tokens", "styles"]`
+- "Get my Button and Card components with images" → `componentIds: ["1:234", "5:678"]` + `includeImages: true`
+- "Just get an inventory of what's in my design system" → `format: "compact"`
+
+**Why use this instead of individual tools:** One call replaces `figma_get_variables` + `figma_get_component` + `figma_get_styles`, keeps the AI context window clean, and includes visual specs that individual tools don't provide.
+
+---
 
 ### Scenario 5: Extract Design Tokens
 
@@ -234,9 +258,9 @@ Then run your plugin in Figma Desktop, and say:
 
 ---
 
-## ✏️ Design Creation (Local Mode)
+## ✏️ Design Creation (Local Mode & Cloud Mode)
 
-These scenarios require Local Mode with the Desktop Bridge plugin installed. They enable AI-assisted design creation directly in Figma.
+These scenarios require the Desktop Bridge plugin. In Local Mode, the plugin connects via WebSocket. In Cloud Mode, say "connect to my Figma plugin" first to pair via the cloud relay — then all the same prompts work from web-based AI clients like Claude.ai, v0, Replit, and Lovable.
 
 ### Scenario 11: Create Component Variants with Variables
 
@@ -386,9 +410,9 @@ Use markdown formatting."
 
 ---
 
-### Scenario 17: Variable Mode Management
+### Scenario 17: Variable Mode Management (Local Mode & Cloud Mode)
 
-**Your situation:** You need to add a dark mode to your design system variables.
+**Your situation:** You need to add a dark mode to your design system variables. This works in both Local Mode and Cloud Mode (after pairing).
 
 **What to say:**
 
@@ -454,6 +478,95 @@ Each should have 3 sizes (24px, 32px, 40px) and use the same variable bindings a
 4. Continue iterating until you're satisfied
 
 This workflow leverages the screenshot feedback loop for precise design control.
+
+---
+
+## ☁️ Cloud Mode Workflows
+
+These scenarios are for web-based AI clients (Claude.ai, v0, Replit, Lovable) that connect to Figma through the cloud relay. No local installation required — just the Desktop Bridge plugin running in Figma.
+
+### Scenario: Connect Cloud AI to Figma (First Time)
+
+**Your situation:** You're using Claude.ai (or v0, Replit, Lovable) and want to create or modify designs in Figma.
+
+**What to say:**
+
+```
+"Connect to my Figma plugin so we can start designing"
+```
+
+or
+
+```
+"Pair with my Figma file"
+```
+
+**What happens:**
+1. AI generates a 6-character pairing code (valid for 5 minutes)
+2. You enter the code in the Desktop Bridge plugin's Cloud Mode section
+3. The plugin connects to the cloud relay — you're paired
+4. All write tools (43 total) are now available through the cloud
+
+**Follow-up prompts:**
+- "Create a card component with an image, title, and description"
+- "Update my primary color variable to #006699"
+- "Show me what components are in this file"
+
+---
+
+### Scenario: Design System Extraction for AI Code Generators (Cloud)
+
+**Your situation:** You're using v0, Replit, or Lovable and want your actual design tokens — not REST API snapshots that require an Enterprise plan.
+
+**What to say:**
+
+```
+"Connect to my Figma file and extract my design system variables"
+```
+
+**What happens:**
+1. AI generates a pairing code, you enter it in the plugin
+2. Plugin API extracts ALL variables on any Figma plan (Pro, Org, or Enterprise)
+3. AI receives full token data: colors, spacing, typography, with all mode values (Light/Dark/etc.)
+4. You can now generate code using your real design system
+
+**Why this matters:** The Figma REST API requires an Enterprise plan to access variables. Cloud Relay bypasses this limitation because the Desktop Bridge plugin uses the Plugin API, which works on all plans.
+
+---
+
+### Scenario: Update Design Tokens from Web Chat
+
+**Your situation:** You're in a meeting, using Claude.ai on a laptop, and want to update a brand color across your design system.
+
+**What to say:**
+
+```
+"Connect to Figma and change the primary brand color to #006699 across all modes"
+```
+
+**What happens:**
+1. AI generates pairing code, you enter it in the Desktop Bridge plugin
+2. AI reads your current variables to find the primary color
+3. Updates the value across Light, Dark, and any other modes
+4. Confirms the changes with the new values
+
+---
+
+### Scenario: Create Components from Web AI Client
+
+**Your situation:** You're using Claude.ai to prototype a new component and want it created directly in Figma.
+
+**What to say:**
+
+```
+"Connect to my Figma and create a notification toast with an icon, title text, and a dismiss button"
+```
+
+**What happens:**
+1. AI generates pairing code, you enter it in the plugin
+2. AI uses the plugin API to create a frame with auto-layout
+3. Adds child elements (icon placeholder, title text, dismiss button)
+4. Takes a screenshot to verify the result and show you what was created
 
 ---
 
@@ -580,6 +693,8 @@ This workflow leverages the screenshot feedback loop for precise design control.
 2. **Use filters:** "Show me only error logs from the last minute"
 3. **Be specific about formats:** "Export as Tailwind v4 syntax"
 4. **Request enrichment explicitly:** "Get variables with CSS exports and usage information"
+5. **Cloud Mode — connect first:** Start by saying "pair with my Figma plugin" or "connect to Figma" before asking for design changes
+6. **Use natural language:** You don't need to know tool names. Say "create a blue square" not "call figma_execute"
 
 ---
 
@@ -610,7 +725,7 @@ This workflow leverages the screenshot feedback loop for precise design control.
 ## 📚 More Examples
 
 See also:
-- [Tool Documentation](tools) - Complete API reference for all 56+ tools
+- [Tool Documentation](tools) - Complete API reference for all 59+ tools
 - [Architecture Overview](architecture) - Understanding deployment modes
 - [Example Prompts](../README.md#example-prompts) - Quick prompt examples
 - [Troubleshooting](troubleshooting) - Solutions to common issues

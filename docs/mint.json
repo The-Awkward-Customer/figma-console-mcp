@@ -1,7 +1,7 @@
 {
   "$schema": "https://mintlify.com/schema.json",
   "name": "Figma Console MCP",
-  "version": "1.9.0",
+  "version": "1.14.0",
   "theme": "quill",
   "logo": {
     "dark": "/logo/light.svg",
@@ -21,7 +21,7 @@
   "metadata": {
     "og:image": "/images/og-image.jpg",
     "og:title": "Figma Console MCP - Turn Your Design System Into a Living API",
-    "og:description": "The most comprehensive MCP server for Figma. 56+ tools give AI assistants deep access to design tokens, components, variables, and programmatic design creation.",
+    "og:description": "The most comprehensive MCP server for Figma. 59+ tools give AI assistants deep access to design tokens, components, variables, and programmatic design creation.",
     "twitter:card": "summary_large_image",
     "twitter:image": "/images/og-image.jpg"
   },
@@ -47,6 +47,11 @@
       "name": "Changelog",
       "icon": "clock-rotate-left",
       "url": "https://github.com/southleft/figma-console-mcp/blob/main/CHANGELOG.md"
+    },
+    {
+      "name": "Sponsor",
+      "icon": "heart",
+      "url": "https://github.com/sponsors/southleft"
     }
   ],
   "navigation": [
@@ -63,6 +68,7 @@
       "group": "Guides",
       "pages": [
         "use-cases",
+        "figma-mcp-vs-figma-console-mcp",
         "mcp-apps",
         "troubleshooting"
       ]
